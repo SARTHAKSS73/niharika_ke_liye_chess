@@ -113,55 +113,65 @@ export function TeachingSidebar({
             Board Mode
           </span>
           <span className="font-mono text-[10px] text-slate-500">
-            {mode === "free" ? "No rules" : "chess.js"}
+            {mode === "play" ? "chess.js enforced" : "Free arrange"}
           </span>
         </div>
 
         {/* Segmented toggle */}
         <div
           role="group"
-          aria-label="Board rule mode"
+          aria-label="Board mode"
           className="grid grid-cols-2 gap-1 rounded-xl border border-white/[0.08] bg-[#0e141a] p-1"
         >
           <button
             type="button"
-            onClick={() => onChangeMode("free")}
+            onClick={() => onChangeMode("play")}
             className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-              mode === "free"
+              mode === "play"
                 ? "bg-emerald-400/18 text-emerald-200 ring-1 ring-emerald-400/35"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Free Mode</span>
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>Play Mode</span>
           </button>
           <button
             type="button"
-            onClick={() => onChangeMode("rules")}
+            onClick={() => onChangeMode("setup")}
             className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
-              mode === "rules"
+              mode === "setup"
                 ? "bg-[#e8cfa0]/18 text-[#f5e3be] ring-1 ring-[#e8cfa0]/40"
                 : "text-slate-400 hover:text-slate-200"
             }`}
           >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Normal Rules</span>
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Setup Mode</span>
           </button>
         </div>
 
         {/* Side to move */}
         <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#10161d] px-3 py-2">
-          <span className="text-xs text-slate-400">Side to move</span>
+          <span className="text-xs text-slate-400">
+            {mode === "setup" ? "Start turn" : "To move"}
+          </span>
           <div className="flex items-center gap-1">
             {(["w", "b"] as const).map((side) => (
               <button
                 key={side}
                 type="button"
+                disabled={mode === "play"}
+                title={
+                  mode === "play"
+                    ? "Switch to Setup Mode to change whose turn it is"
+                    : `Set ${side === "w" ? "White" : "Black"} to move`
+                }
                 onClick={() => onChangeTurn(side)}
                 className={`inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-medium transition ${
                   turn === side
                     ? "bg-white/12 text-[#f2efe9] ring-1 ring-white/20"
-                    : "text-slate-500 hover:bg-white/5 hover:text-slate-300"
+                    : mode === "play"
+                      ? "cursor-not-allowed text-slate-600"
+                      : "text-slate-500 hover:bg-white/5 hover:text-slate-300"
                 }`}
               >
                 <span
@@ -177,36 +187,40 @@ export function TeachingSidebar({
           </div>
         </div>
 
-        {/* Inline validation warning when trying to enable Normal Rules */}
+        {/* Inline validation warning when trying to enter Play Mode */}
         {modeNotice && (
           <div className="mt-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
             {modeNotice}
           </div>
         )}
 
-        {/* Live chess.js status in Normal Rules Mode */}
-        {mode === "rules" && rulesStatus && rulesStatus.valid && (
+        {/* Live chess.js status in Play Mode */}
+        {mode === "play" && rulesStatus && rulesStatus.valid && (
           <div
             className={`mt-3 flex items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium ${
               rulesStatus.isCheckmate
-                ? "border-rose-400/40 bg-rose-400/15 text-rose-100"
-                : rulesStatus.isStalemate || rulesStatus.isDraw
-                  ? "border-sky-400/35 bg-sky-400/10 text-sky-100"
+                ? "border-red-500/50 bg-red-500/15 text-red-100"
+                : rulesStatus.isDraw
+                  ? "border-sky-400/40 bg-sky-400/12 text-sky-100"
                   : rulesStatus.isCheck
-                    ? "border-amber-400/40 bg-amber-400/12 text-amber-100"
+                    ? "border-red-400/45 bg-red-500/15 text-red-100"
                     : "border-emerald-400/20 bg-emerald-400/[0.06] text-emerald-100"
             }`}
           >
             <span>
               {rulesStatus.isCheckmate
-                ? `Checkmate — ${rulesStatus.turn === "w" ? "Black" : "White"} wins!`
+                ? `Checkmate — ${rulesStatus.winner === "w" ? "White" : "Black"} wins!`
                 : rulesStatus.isStalemate
-                  ? "Stalemate — Draw"
-                  : rulesStatus.isDraw
-                    ? "Draw position"
-                    : rulesStatus.isCheck
-                      ? `${rulesStatus.turn === "w" ? "White" : "Black"} is in check`
-                      : `${rulesStatus.turn === "w" ? "White" : "Black"} to move`}
+                  ? "Draw — Stalemate"
+                  : rulesStatus.isInsufficientMaterial
+                    ? "Draw — Insufficient material"
+                    : rulesStatus.isThreefoldRepetition
+                      ? "Draw — Threefold repetition"
+                      : rulesStatus.isDrawByFiftyMoves
+                        ? "Draw — Fifty-move rule"
+                        : rulesStatus.isCheck
+                          ? `Check! ${rulesStatus.turn === "w" ? "White" : "Black"} to move`
+                          : `${rulesStatus.turn === "w" ? "White" : "Black"} to move`}
             </span>
           </div>
         )}
@@ -240,7 +254,7 @@ export function TeachingSidebar({
                 id: "erase",
                 label: "Erase",
                 icon: Eraser,
-                disabled: mode === "rules",
+                disabled: mode === "play",
               },
             ] as const
           ).map(({ id, label, icon: Icon, disabled }) => {

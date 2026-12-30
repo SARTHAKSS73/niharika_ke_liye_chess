@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
+import { normalizeRoomSnapshot } from "@/lib/chess";
 import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
   generateClientId,
@@ -70,7 +71,7 @@ export function loadLocalRoomSnapshot(roomId: string): RoomSnapshot | null {
       Array.isArray(parsed.arrows) &&
       Array.isArray(parsed.highlights)
     ) {
-      return parsed;
+      return normalizeRoomSnapshot(parsed);
     }
     return null;
   } catch {
@@ -173,7 +174,7 @@ export function useRoomSync({
       }
 
       if (message.type === "state_update") {
-        onRemoteSnapshotRef.current(message.snapshot);
+        onRemoteSnapshotRef.current(normalizeRoomSnapshot(message.snapshot));
         return;
       }
 
@@ -380,7 +381,7 @@ export function useRoomSync({
       try {
         const parsed = JSON.parse(event.newValue) as RoomSnapshot;
         if (parsed && typeof parsed.version === "number") {
-          onRemoteSnapshotRef.current(parsed);
+          onRemoteSnapshotRef.current(normalizeRoomSnapshot(parsed));
         }
       } catch {
         // ignore malformed data

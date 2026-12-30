@@ -11,7 +11,7 @@ interface PiecePaletteProps {
   stampPiece: PieceCode | null;
   onSelectStamp: (piece: PieceCode | null) => void;
   onSelectErase: () => void;
-  onSwitchToFreeMode: () => void;
+  onSwitchToSetupMode: () => void;
   onStartPaletteDrag: (piece: PieceCode, pointerId: number, clientX: number, clientY: number) => void;
 }
 
@@ -21,10 +21,10 @@ export function PiecePalette({
   stampPiece,
   onSelectStamp,
   onSelectErase,
-  onSwitchToFreeMode,
+  onSwitchToSetupMode,
   onStartPaletteDrag,
 }: PiecePaletteProps) {
-  const isLocked = mode === "rules";
+  const isLocked = mode === "play";
 
   const renderPieceButton = (piece: PieceCode) => {
     const isSelected = !isLocked && stampPiece === piece;
@@ -36,7 +36,7 @@ export function PiecePalette({
         aria-label={`${PIECE_LABELS[piece]} — drag onto board or click to stamp`}
         title={
           isLocked
-            ? "Switch to Free Mode to add pieces"
+            ? "Switch to Setup Mode to add pieces"
             : `${PIECE_LABELS[piece]} (drag to board or tap to stamp)`
         }
         onPointerDown={(e) => {
@@ -105,7 +105,7 @@ export function PiecePalette({
           onClick={onSelectErase}
           title={
             isLocked
-              ? "Switch to Free Mode to remove pieces"
+              ? "Switch to Setup Mode to remove pieces"
               : "Click any piece on the board to delete it"
           }
           className={`flex w-full items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition ${
@@ -123,10 +123,10 @@ export function PiecePalette({
         {isLocked ? (
           <button
             type="button"
-            onClick={onSwitchToFreeMode}
+            onClick={onSwitchToSetupMode}
             className="mt-2 w-full rounded-lg bg-amber-300/10 px-2 py-1.5 text-[11px] font-medium leading-tight text-amber-200 transition hover:bg-amber-300/20"
           >
-            Unlock in Free Mode
+            Edit in Setup Mode
           </button>
         ) : (
           <p className="mt-2 hidden text-center text-[10px] leading-snug text-slate-500 lg:block">

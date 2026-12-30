@@ -61,16 +61,16 @@ export default function HomePage() {
       <section className="my-10 grid items-center gap-10 lg:grid-cols-[1.08fr_0.92fr] lg:gap-14">
         <div>
           <p className="font-mono text-xs uppercase tracking-[0.2em] text-[#e8cfa0]/90">
-            Shared board · No strict turns
+            Play Mode · Setup Mode · Live Sync
           </p>
           <h1 className="mt-3 text-3xl font-semibold leading-[1.15] tracking-tight text-[#f2efe9] sm:text-5xl">
             Learn chess together,{" "}
             <span className="text-emerald-300">one square at a time.</span>
           </h1>
           <p className="mt-4 max-w-md text-sm leading-relaxed text-slate-400 sm:text-[15px]">
-            A calm, real-time sandbox chessboard where both of you can move
-            pieces freely, set up puzzles, draw teaching arrows, and switch on
-            legal chess rules whenever you&apos;re ready to solve.
+            A calm, real-time collaborative chessboard enforcing full legal chess
+            rules in Play Mode — plus a free Setup Mode whenever you want to
+            arrange puzzles, draw teaching arrows, or practice endgames together.
           </p>
 
           {/* Join / Create Room Form */}
@@ -151,7 +151,7 @@ export default function HomePage() {
             </div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-xs text-slate-300">
               <Sparkles className="h-3.5 w-3.5 text-[#e8cfa0]" />
-              <span>Free Mode &amp; Normal Rules</span>
+              <span>Play Mode &amp; Setup Mode</span>
             </div>
             <div className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-3 py-1.5 text-xs text-slate-300">
               <Layers className="h-3.5 w-3.5 text-sky-300" />
@@ -234,7 +234,7 @@ export default function HomePage() {
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 Two cursors synced in real time
               </span>
-              <span className="font-mono text-[10px] text-[#e8cfa0]">Free Mode</span>
+              <span className="font-mono text-[10px] text-emerald-300">Play Mode</span>
             </div>
           </div>
         </div>

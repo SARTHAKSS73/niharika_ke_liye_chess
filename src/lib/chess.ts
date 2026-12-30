@@ -3,6 +3,7 @@ import type {
   AnnotationColor,
   BoardArrow,
   BoardMap,
+  BoardMode,
   BoardPositionState,
   BoardTheme,
   Color,
@@ -139,10 +140,22 @@ const PIECE_TO_CHAR: Record<PieceCode, string> = {
 };
 
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-export const MAX_HISTORY_LENGTH = 120;
+export const MAX_HISTORY_LENGTH = 160;
 
 export function makeArrowId(from: Square, to: Square): string {
   return `${from}-${to}`;
+}
+
+export function normalizeBoardMode(raw: unknown): BoardMode {
+  if (raw === "setup" || raw === "free") return "setup";
+  return "play";
+}
+
+export function normalizeRoomSnapshot(raw: RoomSnapshot): RoomSnapshot {
+  return {
+    ...raw,
+    mode: normalizeBoardMode(raw.mode),
+  };
 }
 
 export function isLightSquare(square: Square): boolean {
@@ -215,15 +228,6 @@ export function positionToPlacementFen(position: BoardMap): string {
   return rows.join("/");
 }
 
-export function boardStateToFen(state: BoardPositionState): string {
-  const placement = positionToPlacementFen(state.position);
-  const castling = normalizeCastling(state.castling, state.position);
-  const ep = /^[a-h][36]$/.test(state.enPassant) ? state.enPassant : "-";
-  const halfMove = Number.isFinite(state.halfMove) && state.halfMove >= 0 ? Math.floor(state.halfMove) : 0;
-  const fullMove = Number.isFinite(state.fullMove) && state.fullMove >= 1 ? Math.floor(state.fullMove) : 1;
-  return `${placement} ${state.turn} ${castling} ${ep} ${halfMove} ${fullMove}`;
-}
-
 export function normalizeCastling(castling: string, position: BoardMap): string {
   let out = "";
   if (castling.includes("K") && position.e1 === "wK" && position.h1 === "wR") out += "K";
@@ -240,6 +244,34 @@ export function inferCastlingFromPosition(position: BoardMap): string {
   if (position.e8 === "bK" && position.h8 === "bR") out += "k";
   if (position.e8 === "bK" && position.a8 === "bR") out += "q";
   return out || "-";
+}
+
+export function boardStateToFen(state: BoardPositionState): string {
+  const placement = positionToPlacementFen(state.position);
+  const castling = normalizeCastling(state.castling, state.position);
+  const ep = /^[a-h][36]$/.test(state.enPassant) ? state.enPassant : "-";
+  const halfMove =
+    Number.isFinite(state.halfMove) && state.halfMove >= 0
+      ? Math.floor(state.halfMove)
+      : 0;
+  const fullMove =
+    Number.isFinite(state.fullMove) && state.fullMove >= 1
+      ? Math.floor(state.fullMove)
+      : 1;
+  return `${placement} ${state.turn} ${castling} ${ep} ${halfMove} ${fullMove}`;
+}
+
+export function chessInstanceToBoardMap(chess: Chess): BoardMap {
+  const board = chess.board();
+  const map: BoardMap = {};
+  for (let r = 0; r < 8; r += 1) {
+    for (let c = 0; c < 8; c += 1) {
+      const cell = board[r][c];
+      if (!cell) continue;
+      map[cell.square as Square] = `${cell.color}${cell.type.toUpperCase()}` as PieceCode;
+    }
+  }
+  return map;
 }
 
 export function fenToPositionState(
@@ -312,16 +344,24 @@ export function fenToPositionState(
       ? Number(parts[5])
       : 1;
 
+  const state: BoardPositionState = {
+    position,
+    turn,
+    castling,
+    enPassant,
+    halfMove,
+    fullMove,
+    lastMove: null,
+    lastSan: null,
+  };
+
+  const fullFen = boardStateToFen(state);
   return {
     ok: true,
     state: {
-      position,
-      turn,
-      castling,
-      enPassant,
-      halfMove,
-      fullMove,
-      lastMove: null,
+      ...state,
+      playStartFen: fullFen,
+      playMoves: [],
     },
   };
 }
@@ -341,6 +381,9 @@ export function createEmptyPositionState(turn: Color = "w"): BoardPositionState 
     halfMove: 0,
     fullMove: 1,
     lastMove: null,
+    playStartFen: `8/8/8/8/8/8/8/8 ${turn} - - 0 1`,
+    playMoves: [],
+    lastSan: null,
   };
 }
 
@@ -349,7 +392,7 @@ export function createInitialSnapshot(): RoomSnapshot {
     version: 0,
     updatedAt: 0,
     updatedBy: "system",
-    mode: "free",
+    mode: "play",
     history: [createStartPositionState()],
     historyIndex: 0,
     arrows: [],
@@ -384,7 +427,7 @@ export function pushHistoryPosition(
   };
 }
 
-export function validateForRulesMode(
+export function validateForPlayMode(
   state: BoardPositionState
 ): { ok: true; fen: string } | { ok: false; error: string } {
   let whiteKings = 0;
@@ -396,7 +439,7 @@ export function validateForRulesMode(
     if ((piece === "wP" || piece === "bP") && isSquareOnBackRankForPawn(square)) {
       return {
         ok: false,
-        error: "Move pawns off the 1st and 8th ranks before switching to Normal Rules.",
+        error: "Move pawns off the 1st and 8th ranks before switching to Play Mode.",
       };
     }
   }
@@ -404,39 +447,139 @@ export function validateForRulesMode(
   if (whiteKings !== 1 || blackKings !== 1) {
     return {
       ok: false,
-      error: "Place exactly one White king and one Black king to enable Normal Rules.",
+      error: "Place exactly one White king and one Black king before switching to Play Mode.",
     };
   }
 
   const candidateFen = boardStateToFen(state);
+
+  const checkOpponentKingSafety = (
+    chess: Chess
+  ): { ok: true; fen: string } | { ok: false; error: string } => {
+    const turn = chess.turn();
+    const opponent: Color = turn === "w" ? "b" : "w";
+    let ownKingSq: ChessJsSquare | null = null;
+    let oppKingSq: ChessJsSquare | null = null;
+    const grid = chess.board();
+    for (let r = 0; r < 8; r += 1) {
+      for (let c = 0; c < 8; c += 1) {
+        const cell = grid[r][c];
+        if (!cell || cell.type !== "k") continue;
+        if (cell.color === turn) ownKingSq = cell.square;
+        else oppKingSq = cell.square;
+      }
+    }
+    if (ownKingSq && oppKingSq) {
+      const df = Math.abs(ownKingSq.charCodeAt(0) - oppKingSq.charCodeAt(0));
+      const dr = Math.abs(Number(ownKingSq[1]) - Number(oppKingSq[1]));
+      if (df <= 1 && dr <= 1) {
+        return {
+          ok: false,
+          error: "Kings cannot stand next to each other before entering Play Mode.",
+        };
+      }
+    }
+    if (oppKingSq && chess.isAttacked(oppKingSq, turn)) {
+      const oppLabel = opponent === "w" ? "White" : "Black";
+      return {
+        ok: false,
+        error: `${oppLabel}'s king is already in check. Switch side to move or adjust the pieces before entering Play Mode.`,
+      };
+    }
+    return { ok: true, fen: chess.fen() };
+  };
+
   try {
     const chess = new Chess(candidateFen);
-    void chess;
-    return { ok: true, fen: candidateFen };
+    return checkOpponentKingSafety(chess);
   } catch (err) {
     const fallbackFen = `${positionToPlacementFen(state.position)} ${state.turn} - - 0 ${Math.max(1, state.fullMove)}`;
     try {
       const chess = new Chess(fallbackFen);
-      void chess;
-      return { ok: true, fen: fallbackFen };
+      return checkOpponentKingSafety(chess);
     } catch {
-      const message = err instanceof Error ? err.message : "Position is not legal for chess rules.";
-      if (message.toLowerCase().includes("king")) {
+      const message =
+        err instanceof Error ? err.message : "Position is not legal for Play Mode.";
+      if (message.toLowerCase().includes("king") || message.toLowerCase().includes("check")) {
+        const opponent = state.turn === "w" ? "Black" : "White";
         return {
           ok: false,
-          error: "The side not to move cannot already be in check. Adjust the kings or switch whose turn it is.",
+          error: `${opponent}'s king is already in check. Switch side to move or adjust the kings before entering Play Mode.`,
         };
       }
       return {
         ok: false,
-        error: "This setup isn't valid for Normal Rules yet. Try adjusting the position or switching the side to move.",
+        error:
+          "This setup isn't legal yet. Adjust the pieces or switch the side to move before entering Play Mode.",
       };
     }
   }
 }
 
+/**
+ * Reconstructs the authoritative `chess.js` instance for Play Mode by replaying
+ * `playMoves` from `playStartFen` when available (preserving full repetition history!).
+ */
+export function buildChessInstance(state: BoardPositionState): Chess | null {
+  const validation = validateForPlayMode(state);
+  if (!validation.ok) return null;
+
+  if (state.playStartFen && Array.isArray(state.playMoves) && state.playMoves.length > 0) {
+    try {
+      const replayed = new Chess(state.playStartFen);
+      for (const san of state.playMoves) {
+        replayed.move(san);
+      }
+      // Verify replay matches current board placement & turn
+      const replayKey = replayed.fen().split(" ").slice(0, 2).join(" ");
+      const stateKey = validation.fen.split(" ").slice(0, 2).join(" ");
+      if (replayKey === stateKey) {
+        return replayed;
+      }
+    } catch {
+      // Fall back cleanly to single-FEN instance if replay metadata was inconsistent
+    }
+  }
+
+  try {
+    return new Chess(validation.fen);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns a fresh Play Mode `BoardPositionState` synced straight from `chess.js`,
+ * resetting repetition tracking cleanly to the custom position's FEN.
+ */
+export function syncStateForPlayMode(
+  state: BoardPositionState
+): { ok: true; state: BoardPositionState } | { ok: false; error: string } {
+  const validation = validateForPlayMode(state);
+  if (!validation.ok) return validation;
+
+  const chess = new Chess(validation.fen);
+  const canonicalFen = chess.fen();
+  const parsed = fenToPositionState(canonicalFen);
+  if (!parsed.ok) {
+    return { ok: false, error: "Could not sync position into chess.js." };
+  }
+
+  return {
+    ok: true,
+    state: {
+      ...parsed.state,
+      position: chessInstanceToBoardMap(chess),
+      lastMove: null,
+      playStartFen: canonicalFen,
+      playMoves: [],
+      lastSan: null,
+    },
+  };
+}
+
 export function getRulesStatus(state: BoardPositionState): RulesStatus {
-  const validation = validateForRulesMode(state);
+  const validation = validateForPlayMode(state);
   if (!validation.ok) {
     return {
       valid: false,
@@ -445,32 +588,74 @@ export function getRulesStatus(state: BoardPositionState): RulesStatus {
       isCheck: false,
       isCheckmate: false,
       isStalemate: false,
+      isInsufficientMaterial: false,
+      isThreefoldRepetition: false,
+      isDrawByFiftyMoves: false,
       isDraw: false,
+      isGameOver: false,
       checkSquare: null,
+      winner: null,
     };
   }
 
-  const chess = new Chess(validation.fen);
+  const chess = buildChessInstance(state);
+  if (!chess) {
+    return {
+      valid: false,
+      error: "Could not initialize chess engine for this position.",
+      turn: state.turn,
+      isCheck: false,
+      isCheckmate: false,
+      isStalemate: false,
+      isInsufficientMaterial: false,
+      isThreefoldRepetition: false,
+      isDrawByFiftyMoves: false,
+      isDraw: false,
+      isGameOver: false,
+      checkSquare: null,
+      winner: null,
+    };
+  }
+
   const inCheck = chess.isCheck();
+  const isCheckmate = chess.isCheckmate();
+  const isStalemate = chess.isStalemate();
+  const isInsufficientMaterial = chess.isInsufficientMaterial();
+  const isThreefoldRepetition = chess.isThreefoldRepetition();
+  const isDrawByFiftyMoves = chess.isDrawByFiftyMoves();
+  const isDraw =
+    isStalemate || isInsufficientMaterial || isThreefoldRepetition || isDrawByFiftyMoves;
+  const isGameOver = isCheckmate || isDraw;
+  const turn = chess.turn();
+
   let checkSquare: Square | null = null;
   if (inCheck) {
-    const kingCode: PieceCode = chess.turn() === "w" ? "wK" : "bK";
-    for (const [sq, piece] of Object.entries(state.position) as [Square, PieceCode][]) {
-      if (piece === kingCode) {
-        checkSquare = sq;
-        break;
+    const board = chess.board();
+    for (let r = 0; r < 8; r += 1) {
+      for (let c = 0; c < 8; c += 1) {
+        const cell = board[r][c];
+        if (cell && cell.type === "k" && cell.color === turn) {
+          checkSquare = cell.square as Square;
+          break;
+        }
       }
+      if (checkSquare) break;
     }
   }
 
   return {
     valid: true,
-    turn: chess.turn(),
+    turn,
     isCheck: inCheck,
-    isCheckmate: chess.isCheckmate(),
-    isStalemate: chess.isStalemate(),
-    isDraw: chess.isDraw(),
+    isCheckmate,
+    isStalemate,
+    isInsufficientMaterial,
+    isThreefoldRepetition,
+    isDrawByFiftyMoves,
+    isDraw,
+    isGameOver,
     checkSquare,
+    winner: isCheckmate ? (turn === "w" ? "b" : "w") : null,
   };
 }
 
@@ -478,16 +663,16 @@ export interface LegalTarget {
   to: Square;
   isCapture: boolean;
   isPromotion: boolean;
+  isCastle: boolean;
 }
 
 export function getLegalTargetsFromSquare(
   state: BoardPositionState,
   from: Square
 ): LegalTarget[] {
-  const validation = validateForRulesMode(state);
-  if (!validation.ok) return [];
+  const chess = buildChessInstance(state);
+  if (!chess) return [];
 
-  const chess = new Chess(validation.fen);
   const moves = chess.moves({ square: from as ChessJsSquare, verbose: true });
   const seen = new Set<Square>();
   const targets: LegalTarget[] = [];
@@ -498,12 +683,97 @@ export function getLegalTargetsFromSquare(
     seen.add(to);
     targets.push({
       to,
-      isCapture: move.captured !== undefined,
+      isCapture: move.captured !== undefined || move.isEnPassant(),
       isPromotion: move.promotion !== undefined,
+      isCastle: move.isKingsideCastle() || move.isQueensideCastle(),
     });
   }
 
   return targets;
+}
+
+/**
+ * Generates a friendly, educational explanation for why a rejected move in Play Mode is illegal.
+ */
+function explainIllegalMove(chess: Chess, from: Square, to: Square): string {
+  const piece = chess.get(from as ChessJsSquare);
+  if (!piece) return "Illegal move.";
+
+  const side = chess.turn();
+  const opponent: Color = side === "w" ? "b" : "w";
+
+  if (piece.color !== side) {
+    return `It is ${side === "w" ? "White" : "Black"}'s turn to move.`;
+  }
+
+  // King trying to step into an attacked square (adjacent move)
+  if (piece.type === "k") {
+    const df = Math.abs(to.charCodeAt(0) - from.charCodeAt(0));
+    const dr = Math.abs(Number(to[1]) - Number(from[1]));
+    const targetPiece = chess.get(to as ChessJsSquare);
+    if (df <= 1 && dr <= 1 && (!targetPiece || targetPiece.color !== side)) {
+      if (chess.isAttacked(to as ChessJsSquare, opponent)) {
+        return "Illegal move — your king cannot move into check.";
+      }
+    }
+    if (dr === 0 && df === 2) {
+      if (chess.isCheck()) {
+        return "Cannot castle while in check.";
+      }
+      return "Castling is not legal here (path blocked, attacked, or already moved).";
+    }
+  }
+
+  // Check if moving this piece would expose our own king (pin / leaving king in check!)
+  const targetPiece = chess.get(to as ChessJsSquare);
+  if (!targetPiece || targetPiece.color !== side) {
+    try {
+      const testBoard = new Chess(chess.fen(), { skipValidation: true });
+      testBoard.remove(from as ChessJsSquare);
+      testBoard.put(piece, to as ChessJsSquare);
+
+      let ownKingSq: ChessJsSquare | null = null;
+      const grid = testBoard.board();
+      for (let r = 0; r < 8; r += 1) {
+        for (let c = 0; c < 8; c += 1) {
+          const cell = grid[r][c];
+          if (cell && cell.type === "k" && cell.color === side) {
+            ownKingSq = cell.square;
+            break;
+          }
+        }
+        if (ownKingSq) break;
+      }
+
+      if (ownKingSq && testBoard.isAttacked(ownKingSq, opponent)) {
+        // Also verify the move itself isn't totally unrelated (only label as pinned if not already in check)
+        if (chess.isCheck()) {
+          return "Your king is in check — block, capture, or move the king.";
+        }
+        // Check pseudo-legality roughly via piece geometry so moving a knight orthogonally doesn't say "pinned"
+        const df = Math.abs(to.charCodeAt(0) - from.charCodeAt(0));
+        const dr = Math.abs(Number(to[1]) - Number(from[1]));
+        const isKnightMove =
+          piece.type === "n" && ((df === 2 && dr === 1) || (df === 1 && dr === 2));
+        const isSlidingLike =
+          (piece.type === "r" && (df === 0 || dr === 0)) ||
+          (piece.type === "b" && df === dr) ||
+          (piece.type === "q" && (df === 0 || dr === 0 || df === dr)) ||
+          (piece.type === "p" && df <= 1 && dr >= 1 && dr <= 2);
+        if (isKnightMove || isSlidingLike) {
+          return "Pinned piece — moving it would leave your king in check.";
+        }
+      }
+    } catch {
+      // ignore geometry check error and use default message below
+    }
+  }
+
+  if (chess.isCheck()) {
+    return "Your king is in check — block, capture, or move the king.";
+  }
+
+  return "Illegal move for that piece.";
 }
 
 export function tryLegalMove(
@@ -512,19 +782,25 @@ export function tryLegalMove(
   to: Square,
   promotion?: Exclude<PieceType, "p" | "k">
 ):
-  | { ok: true; nextState: BoardPositionState }
+  | { ok: true; nextState: BoardPositionState; san: string }
   | { ok: false; needsPromotion?: boolean; reason?: string } {
-  const validation = validateForRulesMode(state);
-  if (!validation.ok) {
-    return { ok: false, reason: validation.error };
+  const chess = buildChessInstance(state);
+  if (!chess) {
+    const validation = validateForPlayMode(state);
+    return {
+      ok: false,
+      reason: validation.ok ? "Invalid game state." : validation.error,
+    };
   }
 
-  const chess = new Chess(validation.fen);
   const verboseMoves = chess.moves({ square: from as ChessJsSquare, verbose: true });
   const matching = verboseMoves.filter((m) => m.to === to);
 
   if (matching.length === 0) {
-    return { ok: false };
+    return {
+      ok: false,
+      reason: explainIllegalMove(chess, from, to),
+    };
   }
 
   const isPromotion = matching.some((m) => m.promotion !== undefined);
@@ -532,22 +808,39 @@ export function tryLegalMove(
     return { ok: false, needsPromotion: true };
   }
 
+  const baseFen =
+    state.playStartFen && Array.isArray(state.playMoves)
+      ? state.playStartFen
+      : chess.fen();
+  const prevMoves =
+    state.playStartFen && Array.isArray(state.playMoves) ? state.playMoves : [];
+
   const executed = chess.move({
     from: from as ChessJsSquare,
     to: to as ChessJsSquare,
     promotion: isPromotion ? (promotion ?? "q") : undefined,
   });
 
-  if (!executed) return { ok: false };
+  if (!executed) {
+    return {
+      ok: false,
+      reason: explainIllegalMove(chess, from, to),
+    };
+  }
 
   const parsed = fenToPositionState(chess.fen());
-  if (!parsed.ok) return { ok: false };
+  if (!parsed.ok) return { ok: false, reason: "Failed to read updated board state." };
 
   return {
     ok: true,
+    san: executed.san,
     nextState: {
       ...parsed.state,
+      position: chessInstanceToBoardMap(chess),
       lastMove: { from, to },
+      playStartFen: baseFen,
+      playMoves: [...prevMoves, executed.san],
+      lastSan: executed.san,
     },
   };
 }
@@ -576,7 +869,7 @@ export const TEACHING_PRESETS: readonly TeachingPreset[] = [
     label: "Opening Position",
     subtitle: "Fresh 32-piece starting setup",
     fen: START_FEN,
-    recommendedMode: "free",
+    recommendedMode: "play",
   },
   {
     id: "knight-fork",
@@ -588,7 +881,7 @@ export const TEACHING_PRESETS: readonly TeachingPreset[] = [
       { square: "e8", color: "rose" },
       { square: "a8", color: "amber" },
     ],
-    recommendedMode: "rules",
+    recommendedMode: "play",
   },
   {
     id: "pin-lesson",
@@ -597,21 +890,21 @@ export const TEACHING_PRESETS: readonly TeachingPreset[] = [
     fen: "4k3/8/5n2/6B1/8/8/8/4K2R w - - 0 1",
     arrows: [{ id: "g5-f6", from: "g5", to: "f6", color: "amber" }],
     highlights: [{ square: "f6", color: "amber" }],
-    recommendedMode: "free",
+    recommendedMode: "play",
   },
   {
     id: "back-rank",
     label: "Back-Rank Mate",
     subtitle: "White to move — mate in one",
     fen: "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1",
-    recommendedMode: "rules",
+    recommendedMode: "play",
   },
   {
     id: "kq-endgame",
     label: "King & Queen Mate",
     subtitle: "Practice boxing the lone king in",
-    fen: "4k3/8/8/8/8/4Q3/8/4K3 w - - 0 1",
-    recommendedMode: "free",
+    fen: "4k3/8/8/8/8/3Q4/8/4K3 w - - 0 1",
+    recommendedMode: "play",
   },
   {
     id: "sicilian",
@@ -619,6 +912,6 @@ export const TEACHING_PRESETS: readonly TeachingPreset[] = [
     subtitle: "1. e4 c5 — asymmetrical center fight",
     fen: "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq c6 0 2",
     arrows: [{ id: "c5-d4", from: "c5", to: "d4", color: "sky" }],
-    recommendedMode: "rules",
+    recommendedMode: "play",
   },
 ];

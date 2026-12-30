@@ -20,7 +20,7 @@ export type Square = `${FileChar}${RankChar}`;
 
 export type BoardMap = Partial<Record<Square, PieceCode>>;
 
-export type BoardMode = "free" | "rules";
+export type BoardMode = "play" | "setup";
 export type InteractionTool = "move" | "arrow" | "highlight" | "erase";
 export type AnnotationColor = "emerald" | "amber" | "rose" | "sky";
 export type BoardTheme = "emerald" | "walnut" | "slate";
@@ -50,6 +50,12 @@ export interface BoardPositionState {
   halfMove: number;
   fullMove: number;
   lastMove: MoveSquares | null;
+  /** Canonical base FEN from which `playMoves` replay in Play Mode (enables threefold repetition). */
+  playStartFen?: string;
+  /** Sequential SAN moves played from `playStartFen` while in Play Mode. */
+  playMoves?: string[];
+  /** Last SAN move executed (if any). */
+  lastSan?: string | null;
 }
 
 export interface RoomSnapshot {
@@ -121,6 +127,11 @@ export interface RulesStatus {
   isCheck: boolean;
   isCheckmate: boolean;
   isStalemate: boolean;
+  isInsufficientMaterial: boolean;
+  isThreefoldRepetition: boolean;
+  isDrawByFiftyMoves: boolean;
   isDraw: boolean;
+  isGameOver: boolean;
   checkSquare: Square | null;
+  winner: Color | null;
 }

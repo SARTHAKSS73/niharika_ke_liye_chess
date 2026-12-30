@@ -49,6 +49,7 @@ interface ChessBoardProps {
   hoverSquare: Square | null;
   draggingFromSquare: Square | null;
   isDeletingOutside: boolean;
+  isShaking?: boolean;
   checkSquare: Square | null;
   legalTargets: LegalTarget[];
   arrows: BoardArrow[];
@@ -192,6 +193,7 @@ export function ChessBoard({
   hoverSquare,
   draggingFromSquare,
   isDeletingOutside,
+  isShaking = false,
   checkSquare,
   legalTargets,
   arrows,
@@ -246,11 +248,17 @@ export function ChessBoard({
         className={`relative rounded-2xl p-2 shadow-[0_24px_60px_-16px_rgba(0,0,0,0.68)] transition-all duration-150 sm:p-2.5 ${
           isDeletingOutside
             ? "ring-2 ring-rose-400/70 bg-rose-950/25"
-            : "bg-[#171f27]"
+            : isShaking
+              ? "animate-illegal-shake ring-2 ring-red-500/80 bg-red-950/20"
+              : "bg-[#171f27]"
         }`}
         style={{
           border: `1px solid ${
-            isDeletingOutside ? "rgba(251, 113, 133, 0.55)" : palette.frameBorder
+            isDeletingOutside
+              ? "rgba(251, 113, 133, 0.55)"
+              : isShaking
+                ? "rgba(239, 68, 68, 0.65)"
+                : palette.frameBorder
           }`,
         }}
       >
@@ -325,13 +333,14 @@ export function ChessBoard({
                   />
                 )}
 
-                {/* Check glow */}
+                {/* Bright red check highlight */}
                 {isCheck && (
                   <div
-                    className="pointer-events-none absolute inset-0"
+                    className="animate-check-pulse pointer-events-none absolute inset-0"
                     style={{
                       background:
-                        "radial-gradient(circle, rgba(244,63,94,0.88) 0%, rgba(225,29,72,0.52) 45%, transparent 74%)",
+                        "radial-gradient(circle, rgba(239,68,68,0.96) 0%, rgba(220,38,38,0.82) 52%, rgba(185,28,28,0.52) 100%)",
+                      boxShadow: "inset 0 0 0 2.5px rgba(254, 202, 202, 0.72)",
                     }}
                   />
                 )}
@@ -375,12 +384,12 @@ export function ChessBoard({
                   </div>
                 )}
 
-                {/* Legal move indicator (Normal Rules Mode) */}
+                {/* Legal move indicator (Play Mode) */}
                 {legal && !legal.isCapture && (
-                  <div className="pointer-events-none absolute z-20 h-[28%] w-[28%] rounded-full bg-slate-900/28 ring-1 ring-white/20" />
+                  <div className="pointer-events-none absolute z-20 h-[28%] w-[28%] rounded-full bg-slate-950/32 ring-1 ring-white/25" />
                 )}
                 {legal && legal.isCapture && (
-                  <div className="pointer-events-none absolute inset-[6%] z-20 rounded-full border-[4.5px] border-slate-900/32 sm:border-[5px]" />
+                  <div className="pointer-events-none absolute inset-[5%] z-20 rounded-full border-[4.5px] border-slate-950/38 ring-1 ring-white/20 sm:border-[5px]" />
                 )}
               </div>
             );

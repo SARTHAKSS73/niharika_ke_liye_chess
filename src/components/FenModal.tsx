@@ -173,9 +173,9 @@ export function FenModal({
                   <span className="text-xs font-semibold text-[#f2efe9] group-hover:text-emerald-200">
                     {preset.label}
                   </span>
-                  {preset.recommendedMode === "rules" && (
-                    <span className="rounded bg-[#e8cfa0]/15 px-1.5 py-0.5 font-mono text-[9px] text-[#e8cfa0]">
-                      rules
+                  {preset.recommendedMode === "play" && (
+                    <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 font-mono text-[9px] text-emerald-300">
+                      play
                     </span>
                   )}
                 </div>

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, Crown, Handshake, RotateCcw } from "lucide-react";
 import { ChessBoard, type PendingPromotion, type PreviewArrow } from "./ChessBoard";
 import { ChessPiece } from "./ChessPiece";
 import { FenModal } from "./FenModal";
@@ -19,10 +20,12 @@ import {
   getPieceColor,
   getRulesStatus,
   normalizeCastling,
+  normalizeRoomSnapshot,
   pushHistoryPosition,
+  syncStateForPlayMode,
   toggleArrow,
   tryLegalMove,
-  validateForRulesMode,
+  validateForPlayMode,
 } from "@/lib/chess";
 import {
   loadStoredDisplayName,
@@ -114,6 +117,8 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   const [hoverSquare, setHoverSquare] = useState<Square | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDrag | null>(null);
   const [isDeletingOutside, setIsDeletingOutside] = useState(false);
+  const [isShaking, setIsShaking] = useState(false);
+  const [illegalToast, setIllegalToast] = useState<string | null>(null);
   const [pendingPromotion, setPendingPromotion] = useState<PendingPromotion | null>(null);
   const [modeNotice, setModeNotice] = useState<string | null>(null);
   const [fenModalOpen, setFenModalOpen] = useState(false);
@@ -126,6 +131,8 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   const flippedRef = useRef<boolean>(flipped);
   const selectedSquareRef = useRef<Square | null>(selectedSquare);
   const stampPieceRef = useRef<PieceCode | null>(stampPiece);
+  const toastTimerRef = useRef<number | null>(null);
+  const shakeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     snapshotRef.current = snapshot;
@@ -155,6 +162,13 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     stampPieceRef.current = stampPiece;
   }, [stampPiece]);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current);
+    };
+  }, []);
+
   // Hydrate client-only preferences & cached room state after mount
   useEffect(() => {
     queueMicrotask(() => {
@@ -170,14 +184,35 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
       const cached = loadLocalRoomSnapshot(roomId);
       if (cached && cached.version > snapshotRef.current.version) {
-        snapshotRef.current = cached;
-        setSnapshot(cached);
+        const normalized = normalizeRoomSnapshot(cached);
+        snapshotRef.current = normalized;
+        setSnapshot(normalized);
       }
     });
   }, [roomId]);
 
+  const triggerIllegalFeedback = useCallback((message: string) => {
+    setIllegalToast(message);
+    setIsShaking(false);
+    // Restart CSS shake animation cleanly on repeated illegal attempts
+    requestAnimationFrame(() => setIsShaking(true));
+
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current);
+
+    toastTimerRef.current = window.setTimeout(() => {
+      setIllegalToast(null);
+      toastTimerRef.current = null;
+    }, 2800);
+    shakeTimerRef.current = window.setTimeout(() => {
+      setIsShaking(false);
+      shakeTimerRef.current = null;
+    }, 320);
+  }, []);
+
   const handleRemoteSnapshot = useCallback(
-    (incoming: RoomSnapshot) => {
+    (incomingRaw: RoomSnapshot) => {
+      const incoming = normalizeRoomSnapshot(incomingRaw);
       const current = snapshotRef.current;
       const isNewer =
         incoming.version > current.version ||
@@ -191,6 +226,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       saveLocalRoomSnapshot(roomId, incoming);
       setPendingPromotion(null);
       setModeNotice(null);
+      setSelectedSquare(null);
     },
     [roomId]
   );
@@ -241,19 +277,26 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   const currentFen = useMemo(() => boardStateToFen(currentPos), [currentPos]);
 
   const rulesStatus = useMemo(
-    () => (snapshot.mode === "rules" ? getRulesStatus(currentPos) : null),
+    () => (snapshot.mode === "play" ? getRulesStatus(currentPos) : null),
     [snapshot.mode, currentPos]
   );
 
+  // Show legal move dots both when clicking/selecting AND while actively dragging a piece in Play Mode!
+  const legalSourceSquare =
+    activeDrag?.kind === "board" ? activeDrag.from : selectedSquare;
+
   const legalTargets = useMemo(() => {
-    if (snapshot.mode !== "rules" || !selectedSquare) return [];
-    const piece = currentPos.position[selectedSquare];
+    if (snapshot.mode !== "play" || !legalSourceSquare) return [];
+    const piece = currentPos.position[legalSourceSquare];
     if (!piece || getPieceColor(piece) !== currentPos.turn) return [];
-    return getLegalTargetsFromSquare(currentPos, selectedSquare);
-  }, [snapshot.mode, selectedSquare, currentPos]);
+    return getLegalTargetsFromSquare(currentPos, legalSourceSquare);
+  }, [snapshot.mode, legalSourceSquare, currentPos]);
 
   const getSquareAtPoint = useCallback(
-    (clientX: number, clientY: number): { square: Square | null; inside: boolean; x: number; y: number } => {
+    (
+      clientX: number,
+      clientY: number
+    ): { square: Square | null; inside: boolean; x: number; y: number } => {
       const el = boardRef.current;
       if (!el) return { square: null, inside: false, x: 0.5, y: 0.5 };
       const rect = el.getBoundingClientRect();
@@ -293,18 +336,24 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   );
 
   const applyMove = useCallback(
-    (from: Square, to: Square, promotion?: Exclude<PieceType, "p" | "k">) => {
+    (
+      from: Square,
+      to: Square,
+      promotion?: Exclude<PieceType, "p" | "k">,
+      options?: { silent?: boolean }
+    ) => {
       if (from === to) return false;
       const current = snapshotRef.current;
       const pos = getCurrentPosition(current);
       const movingPiece = pos.position[from];
       if (!movingPiece) return false;
 
-      if (current.mode === "rules") {
+      if (current.mode === "play") {
         const result = tryLegalMove(pos, from, to, promotion);
         if (result.ok) {
           setPendingPromotion(null);
           setSelectedSquare(null);
+          setIllegalToast(null);
           pushPosition(result.nextState);
           return true;
         }
@@ -317,13 +366,13 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
           setSelectedSquare(null);
           return false;
         }
-        if (result.reason) {
-          setModeNotice(result.reason);
+        if (!options?.silent && result.reason) {
+          triggerIllegalFeedback(result.reason);
         }
         return false;
       }
 
-      // Free Mode: move any piece anywhere!
+      // Setup Mode: free drag-and-drop with zero restrictions
       const nextMap: BoardMap = { ...pos.position };
       delete nextMap[from];
       nextMap[to] = movingPiece;
@@ -336,19 +385,20 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         halfMove: pos.halfMove,
         fullMove: pos.fullMove,
         lastMove: { from, to },
+        lastSan: null,
       };
 
       setSelectedSquare(null);
       pushPosition(nextPos);
       return true;
     },
-    [pushPosition]
+    [pushPosition, triggerIllegalFeedback]
   );
 
   const placePieceOnSquare = useCallback(
     (piece: PieceCode, target: Square, toggleIfIdentical = false) => {
       const current = snapshotRef.current;
-      if (current.mode !== "free") return;
+      if (current.mode !== "setup") return;
       const pos = getCurrentPosition(current);
       const nextMap: BoardMap = { ...pos.position };
 
@@ -366,6 +416,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         halfMove: pos.halfMove,
         fullMove: pos.fullMove,
         lastMove: null,
+        lastSan: null,
       });
     },
     [pushPosition]
@@ -374,7 +425,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   const deletePieceOnSquare = useCallback(
     (target: Square) => {
       const current = snapshotRef.current;
-      if (current.mode !== "free") return;
+      if (current.mode !== "setup") return;
       const pos = getCurrentPosition(current);
       if (!pos.position[target]) return;
 
@@ -390,6 +441,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         halfMove: pos.halfMove,
         fullMove: pos.fullMove,
         lastMove: null,
+        lastSan: null,
       });
     },
     [pushPosition]
@@ -468,7 +520,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         drag.kind === "board" &&
         moved &&
         !hit.inside &&
-        snapshotRef.current.mode === "free";
+        snapshotRef.current.mode === "setup";
       setIsDeletingOutside(deleting);
     };
 
@@ -493,7 +545,6 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
       if (drag.kind === "palette") {
         if (!drag.moved) {
-          // Click/tap toggles stamp tool
           setStampPiece((prev) => (prev === drag.piece ? null : drag.piece));
           setActiveTool("move");
           setSelectedSquare(null);
@@ -507,24 +558,25 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
       // drag.kind === "board"
       if (!drag.moved) {
-        // Click/tap behavior
         const currentSelected = selectedSquareRef.current;
         const pos = getCurrentPosition(snapshotRef.current);
 
         if (currentSelected && currentSelected !== drag.from) {
+          const clickedPiece = pos.position[drag.from];
+          const isOwnPieceInPlay =
+            snapshotRef.current.mode === "play" &&
+            clickedPiece &&
+            getPieceColor(clickedPiece) === pos.turn;
+
+          if (isOwnPieceInPlay) {
+            // Smoothly switch selection to another own piece without showing an illegal-move error
+            setSelectedSquare(drag.from);
+            return;
+          }
+
           const movedOk = applyMove(currentSelected, drag.from);
-          if (!movedOk) {
-            // If clicking a new valid piece (same turn in rules mode), switch selection
-            const clickedPiece = pos.position[drag.from];
-            if (
-              clickedPiece &&
-              (snapshotRef.current.mode === "free" ||
-                getPieceColor(clickedPiece) === pos.turn)
-            ) {
-              setSelectedSquare(drag.from);
-            } else {
-              setSelectedSquare(null);
-            }
+          if (!movedOk && snapshotRef.current.mode === "setup" && clickedPiece) {
+            setSelectedSquare(drag.from);
           }
           return;
         }
@@ -541,10 +593,11 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         if (hit.square !== drag.from) {
           applyMove(drag.from, hit.square);
         }
-      } else if (snapshotRef.current.mode === "free") {
-        // Dropped outside board -> delete piece!
+      } else if (snapshotRef.current.mode === "setup") {
+        // Dropped outside board in Setup Mode -> delete piece
         deletePieceOnSquare(drag.from);
       }
+      // In Play Mode, dropping outside simply snaps the piece back cleanly!
     };
 
     const handlePointerCancel = (e: PointerEvent) => {
@@ -575,7 +628,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
   const handleStartPaletteDrag = useCallback(
     (piece: PieceCode, pointerId: number, clientX: number, clientY: number) => {
-      if (snapshotRef.current.mode !== "free") return;
+      if (snapshotRef.current.mode !== "setup") return;
       const boardWidth = boardRef.current?.getBoundingClientRect().width ?? 512;
       setFloatingPieceSize(Math.round(boardWidth / 8));
       setSelectedSquare(null);
@@ -643,17 +696,17 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         return;
       }
 
-      // Eraser mode (Free Mode only)
+      // Eraser mode (Setup Mode only)
       if (tool === "erase") {
         e.preventDefault();
-        if (current.mode === "free") {
+        if (current.mode === "setup") {
           deletePieceOnSquare(hit.square);
         }
         return;
       }
 
-      // Stamp mode (spare piece selected in palette)
-      if (stamp && current.mode === "free") {
+      // Stamp mode (spare piece selected in Setup Mode)
+      if (stamp && current.mode === "setup") {
         e.preventDefault();
         placePieceOnSquare(stamp, hit.square, true);
         return;
@@ -664,16 +717,18 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       const currentSelected = selectedSquareRef.current;
 
       if (!piece) {
-        // Clicking empty square: if a piece is selected, move it here
         if (currentSelected) {
-          applyMove(currentSelected, hit.square);
+          const ok = applyMove(currentSelected, hit.square);
+          if (!ok && current.mode === "play") {
+            setSelectedSquare(null);
+          }
         }
         return;
       }
 
-      // If in Rules Mode and clicking an enemy piece while we already have our piece selected, try capture!
+      // In Play Mode, if clicking an enemy piece while our piece is selected, attempt capture
       if (
-        current.mode === "rules" &&
+        current.mode === "play" &&
         currentSelected &&
         getPieceColor(piece) !== pos.turn
       ) {
@@ -681,9 +736,19 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         return;
       }
 
-      // In Rules Mode, only allow dragging the side to move
-      if (current.mode === "rules" && getPieceColor(piece) !== pos.turn) {
-        return;
+      // In Play Mode, block moving the opponent's piece or moving after game over
+      if (current.mode === "play") {
+        const statusNow = getRulesStatus(pos);
+        if (statusNow.isGameOver) {
+          triggerIllegalFeedback("Game over — start a new game or undo to continue.");
+          return;
+        }
+        if (getPieceColor(piece) !== pos.turn) {
+          triggerIllegalFeedback(
+            `It is ${pos.turn === "w" ? "White" : "Black"}'s turn to move.`
+          );
+          return;
+        }
       }
 
       e.preventDefault();
@@ -709,6 +774,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       pendingPromotion,
       placePieceOnSquare,
       toggleHighlightSquare,
+      triggerIllegalFeedback,
     ]
   );
 
@@ -734,25 +800,38 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   const handleChangeMode = useCallback(
     (nextMode: BoardMode) => {
       if (nextMode === snapshotRef.current.mode) return;
-      if (nextMode === "rules") {
+      setIllegalToast(null);
+      setSelectedSquare(null);
+      setPendingPromotion(null);
+
+      if (nextMode === "play") {
+        // Sync the custom Setup Mode position into chess.js via its FEN!
         const pos = getCurrentPosition(snapshotRef.current);
-        const check = validateForRulesMode(pos);
-        if (!check.ok) {
-          setModeNotice(check.error);
+        const synced = syncStateForPlayMode(pos);
+        if (!synced.ok) {
+          setModeNotice(synced.error);
           return;
         }
         setStampPiece(null);
         setActiveTool((prev) => (prev === "erase" ? "move" : prev));
+        setModeNotice(null);
+        commitSnapshot((prev) => {
+          const withSyncedPos = pushHistoryPosition(prev, synced.state, clientId);
+          return {
+            ...withSyncedPos,
+            mode: "play",
+          };
+        });
+        return;
       }
+
       setModeNotice(null);
-      setSelectedSquare(null);
-      setPendingPromotion(null);
       commitSnapshot((prev) => ({
         ...prev,
         version: prev.version + 1,
         updatedAt: Date.now(),
         updatedBy: clientId,
-        mode: nextMode,
+        mode: "setup",
       }));
     },
     [clientId, commitSnapshot]
@@ -760,12 +839,14 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
   const handleChangeTurn = useCallback(
     (turn: Color) => {
+      if (snapshotRef.current.mode !== "setup") return;
       const pos = getCurrentPosition(snapshotRef.current);
       if (pos.turn === turn) return;
       pushPosition({
         ...pos,
         turn,
         enPassant: "-",
+        lastSan: null,
       });
     },
     [pushPosition]
@@ -777,6 +858,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     setSelectedSquare(null);
     setPendingPromotion(null);
     setModeNotice(null);
+    setIllegalToast(null);
     commitSnapshot((prev) => ({
       ...prev,
       version: prev.version + 1,
@@ -792,6 +874,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     setSelectedSquare(null);
     setPendingPromotion(null);
     setModeNotice(null);
+    setIllegalToast(null);
     commitSnapshot((prev) => ({
       ...prev,
       version: prev.version + 1,
@@ -846,6 +929,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     setSelectedSquare(null);
     setPendingPromotion(null);
     setModeNotice(null);
+    setIllegalToast(null);
     commitSnapshot((prev) => {
       const next = pushHistoryPosition(prev, createStartPositionState(), clientId);
       return {
@@ -860,11 +944,12 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     setSelectedSquare(null);
     setPendingPromotion(null);
     setModeNotice(null);
+    setIllegalToast(null);
     commitSnapshot((prev) => {
       const next = pushHistoryPosition(prev, createEmptyPositionState("w"), clientId);
       return {
         ...next,
-        mode: "free",
+        mode: "setup",
         arrows: [],
         highlights: [],
       };
@@ -895,12 +980,15 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       setSelectedSquare(null);
       setPendingPromotion(null);
       setModeNotice(null);
-      const validRules = validateForRulesMode(parsed.state).ok;
+      setIllegalToast(null);
+      const synced = syncStateForPlayMode(parsed.state);
+      const isPlayLegal = synced.ok && validateForPlayMode(parsed.state).ok;
       commitSnapshot((prev) => {
-        const next = pushHistoryPosition(prev, parsed.state, clientId);
+        const nextState = isPlayLegal ? synced.state : parsed.state;
+        const next = pushHistoryPosition(prev, nextState, clientId);
         return {
           ...next,
-          mode: validRules ? prev.mode : "free",
+          mode: isPlayLegal ? prev.mode : "setup",
           arrows: [],
           highlights: [],
         };
@@ -916,17 +1004,20 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       setSelectedSquare(null);
       setPendingPromotion(null);
       setModeNotice(null);
+      setIllegalToast(null);
       setStampPiece(null);
-      const targetMode = preset.recommendedMode ?? "free";
-      const safeMode =
-        targetMode === "rules" && validateForRulesMode(parsed.state).ok
-          ? "rules"
-          : "free";
+      const synced = syncStateForPlayMode(parsed.state);
+      const targetMode = preset.recommendedMode ?? "play";
+      const usePlay = targetMode === "play" && synced.ok;
       commitSnapshot((prev) => {
-        const next = pushHistoryPosition(prev, parsed.state, clientId);
+        const next = pushHistoryPosition(
+          prev,
+          usePlay ? synced.state : parsed.state,
+          clientId
+        );
         return {
           ...next,
-          mode: safeMode,
+          mode: usePlay ? "play" : "setup",
           arrows: preset.arrows ?? [],
           highlights: preset.highlights ?? [],
         };
@@ -949,7 +1040,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
       ? "cursor-crosshair"
       : activeTool === "erase"
         ? "cursor-cell"
-        : stampPiece && snapshot.mode === "free"
+        : stampPiece && snapshot.mode === "setup"
           ? "cursor-copy"
           : activeDrag && activeDrag.kind !== "arrow" && activeDrag.moved
             ? "cursor-grabbing"
@@ -957,6 +1048,61 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
   const hasAnnotations =
     snapshot.arrows.length > 0 || snapshot.highlights.length > 0;
+
+  // Determine subtle top alert banner (illegal toast > game over > check)
+  const gameStatusBanner = useMemo(() => {
+    if (illegalToast) {
+      return {
+        tone: "illegal" as const,
+        text: illegalToast,
+        showRestart: false,
+      };
+    }
+    if (snapshot.mode !== "play" || !rulesStatus?.valid) return null;
+    if (rulesStatus.isCheckmate) {
+      return {
+        tone: "mate" as const,
+        text: `Checkmate — ${rulesStatus.winner === "w" ? "White" : "Black"} wins!`,
+        showRestart: true,
+      };
+    }
+    if (rulesStatus.isStalemate) {
+      return {
+        tone: "draw" as const,
+        text: "Draw — Stalemate",
+        showRestart: true,
+      };
+    }
+    if (rulesStatus.isInsufficientMaterial) {
+      return {
+        tone: "draw" as const,
+        text: "Draw — Insufficient material",
+        showRestart: true,
+      };
+    }
+    if (rulesStatus.isThreefoldRepetition) {
+      return {
+        tone: "draw" as const,
+        text: "Draw — Threefold repetition",
+        showRestart: true,
+      };
+    }
+    if (rulesStatus.isDrawByFiftyMoves) {
+      return {
+        tone: "draw" as const,
+        text: "Draw — Fifty-move rule",
+        showRestart: true,
+      };
+    }
+    if (rulesStatus.isCheck) {
+      return {
+        tone: "check" as const,
+        text: `Check! ${rulesStatus.turn === "w" ? "White" : "Black"}'s king is attacked.`,
+        showRestart: false,
+      };
+    }
+    return null;
+  }, [illegalToast, rulesStatus, snapshot.mode]);
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -972,7 +1118,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
 
       <main className="mx-auto flex w-full max-w-[1380px] flex-1 flex-col items-center justify-center px-3 py-4 sm:px-6 sm:py-6">
         <div className="grid w-full grid-cols-1 items-start gap-4 lg:grid-cols-[124px_minmax(0,1fr)_292px] lg:gap-5 xl:grid-cols-[136px_minmax(0,660px)_312px] xl:justify-center">
-          {/* Left: Spare Pieces Palette (below board on mobile via order) */}
+          {/* Left: Spare Pieces Palette */}
           <div className="order-2 lg:order-1">
             <PiecePalette
               mode={snapshot.mode}
@@ -987,15 +1133,59 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
                 setSelectedSquare(null);
                 setActiveTool((prev) => (prev === "erase" ? "move" : "erase"));
               }}
-              onSwitchToFreeMode={() => handleChangeMode("free")}
+              onSwitchToSetupMode={() => handleChangeMode("setup")}
               onStartPaletteDrag={handleStartPaletteDrag}
             />
           </div>
 
           {/* Center: Chessboard */}
           <div className="order-1 mx-auto w-full max-w-[660px] lg:order-2">
-            {/* Subtle active-stamp banner above board */}
-            {stampPiece && snapshot.mode === "free" && (
+            {/* Subtle status / illegal move toast banner */}
+            {gameStatusBanner && (
+              <div className="mb-2.5 flex items-center justify-center">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={`animate-subtle-pop inline-flex flex-wrap items-center justify-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium shadow-lg backdrop-blur ${
+                    gameStatusBanner.tone === "mate"
+                      ? "border-red-500/50 bg-red-950/85 text-red-100"
+                      : gameStatusBanner.tone === "check"
+                        ? "border-red-400/50 bg-red-950/80 text-red-100"
+                        : gameStatusBanner.tone === "draw"
+                          ? "border-sky-400/45 bg-sky-950/80 text-sky-100"
+                          : "border-amber-400/45 bg-amber-950/85 text-amber-100"
+                  }`}
+                >
+                  {gameStatusBanner.tone === "mate" ? (
+                    <Crown className="h-3.5 w-3.5 text-amber-300" />
+                  ) : gameStatusBanner.tone === "draw" ? (
+                    <Handshake className="h-3.5 w-3.5 text-sky-300" />
+                  ) : (
+                    <AlertTriangle
+                      className={`h-3.5 w-3.5 ${
+                        gameStatusBanner.tone === "check"
+                          ? "text-red-300"
+                          : "text-amber-300"
+                      }`}
+                    />
+                  )}
+                  <span>{gameStatusBanner.text}</span>
+                  {gameStatusBanner.showRestart && (
+                    <button
+                      type="button"
+                      onClick={handleStartPosition}
+                      className="ml-1 inline-flex items-center gap-1 rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-semibold text-white transition hover:bg-white/25"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>New game</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Subtle active-stamp banner in Setup Mode */}
+            {!gameStatusBanner && stampPiece && snapshot.mode === "setup" && (
               <div className="mb-2 flex items-center justify-center">
                 <div className="inline-flex items-center gap-2 rounded-full border border-emerald-400/35 bg-emerald-400/10 px-3 py-1 text-xs text-emerald-100">
                   <div className="h-4 w-4">
@@ -1027,6 +1217,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
                   : null
               }
               isDeletingOutside={isDeletingOutside}
+              isShaking={isShaking}
               checkSquare={rulesStatus?.checkSquare ?? null}
               legalTargets={legalTargets}
               arrows={snapshot.arrows}
@@ -1049,9 +1240,11 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
             {/* Quiet bottom helper line */}
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-500">
               <span>
-                {snapshot.mode === "free"
-                  ? "Free Mode · Drag pieces anywhere or off the board to delete"
-                  : `Normal Rules · ${currentPos.turn === "w" ? "White" : "Black"} to move`}
+                {snapshot.mode === "setup"
+                  ? "Setup Mode · Drag pieces anywhere or off the board to delete"
+                  : `Play Mode · ${currentPos.turn === "w" ? "White" : "Black"} to move${
+                      currentPos.lastSan ? ` · Last: ${currentPos.lastSan}` : ""
+                    }`}
               </span>
               <span className="font-mono text-[10px] text-slate-500">
                 {flipped ? "Viewing as Black" : "Viewing as White"}
