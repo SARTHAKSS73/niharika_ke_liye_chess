@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import type { PieceCode } from "@/lib/types";
 
 interface ChessPieceProps {
@@ -15,7 +16,10 @@ const BLACK_FILL = "#1c232b";
 const BLACK_STROKE = "#0d1217";
 const BLACK_DETAIL = "#cfd6dc";
 
-export function ChessPiece({ piece, className = "w-full h-full" }: ChessPieceProps) {
+export const ChessPiece = memo(function ChessPiece({
+  piece,
+  className = "w-full h-full",
+}: ChessPieceProps) {
   const isWhite = piece[0] === "w";
   const type = piece[1];
 
@@ -230,4 +234,4 @@ export function ChessPiece({ piece, className = "w-full h-full" }: ChessPiecePro
       )}
     </svg>
   );
-}
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Check,
@@ -26,7 +26,7 @@ interface RoomHeaderProps {
   peers: PeerInfo[];
 }
 
-export function RoomHeader({
+export const RoomHeader = memo(function RoomHeader({
   roomId,
   displayName,
   myAccent,
@@ -306,4 +306,4 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=...`}
       </div>
     </header>
   );
-}
+});

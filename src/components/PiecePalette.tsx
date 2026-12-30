@@ -1,5 +1,6 @@
 "use client";
 
+import { memo } from "react";
 import { Eraser, Lock } from "lucide-react";
 import { ChessPiece } from "./ChessPiece";
 import { BLACK_PIECES, PIECE_LABELS, WHITE_PIECES } from "@/lib/chess";
@@ -15,7 +16,7 @@ interface PiecePaletteProps {
   onStartPaletteDrag: (piece: PieceCode, pointerId: number, clientX: number, clientY: number) => void;
 }
 
-export function PiecePalette({
+export const PiecePalette = memo(function PiecePalette({
   mode,
   activeTool,
   stampPiece,
@@ -136,4 +137,4 @@ export function PiecePalette({
       </div>
     </aside>
   );
-}
+});

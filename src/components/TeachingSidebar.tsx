@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   ArrowUpRight,
   Check,
@@ -58,7 +58,7 @@ interface TeachingSidebarProps {
 const COLOR_ORDER: AnnotationColor[] = ["emerald", "amber", "rose", "sky"];
 const THEME_ORDER: BoardTheme[] = ["emerald", "walnut", "slate"];
 
-export function TeachingSidebar({
+export const TeachingSidebar = memo(function TeachingSidebar({
   mode,
   turn,
   rulesStatus,
@@ -460,4 +460,4 @@ export function TeachingSidebar({
       </section>
     </aside>
   );
-}
+});

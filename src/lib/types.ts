@@ -98,6 +98,53 @@ export type SyncMessage =
   | { type: "request_state"; senderId: string; sentAt: number }
   | { type: "state_update"; senderId: string; snapshot: RoomSnapshot }
   | {
+      type: "play_move";
+      senderId: string;
+      baseVersion: number;
+      version: number;
+      updatedAt: number;
+      from: Square;
+      to: Square;
+      promotion?: Exclude<PieceType, "p" | "k">;
+    }
+  | {
+      type: "position_fen";
+      senderId: string;
+      baseVersion: number;
+      version: number;
+      updatedAt: number;
+      fen: string;
+      mode: BoardMode;
+      lastMove: MoveSquares | null;
+      arrows?: BoardArrow[];
+      highlights?: BoardHighlight[];
+    }
+  | {
+      type: "annotations_update";
+      senderId: string;
+      baseVersion: number;
+      version: number;
+      updatedAt: number;
+      arrows: BoardArrow[];
+      highlights: BoardHighlight[];
+    }
+  | {
+      type: "history_step";
+      senderId: string;
+      baseVersion: number;
+      version: number;
+      updatedAt: number;
+      historyIndex: number;
+    }
+  | {
+      type: "mode_change";
+      senderId: string;
+      baseVersion: number;
+      version: number;
+      updatedAt: number;
+      mode: BoardMode;
+    }
+  | {
       type: "cursor";
       senderId: string;
       name: string;

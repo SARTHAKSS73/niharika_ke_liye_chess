@@ -24,12 +24,20 @@ import type {
   SyncTransport,
 } from "@/lib/types";
 
+export type DeltaBroadcast =
+  | Omit<Extract<SyncMessage, { type: "play_move" }>, "senderId">
+  | Omit<Extract<SyncMessage, { type: "position_fen" }>, "senderId">
+  | Omit<Extract<SyncMessage, { type: "annotations_update" }>, "senderId">
+  | Omit<Extract<SyncMessage, { type: "history_step" }>, "senderId">
+  | Omit<Extract<SyncMessage, { type: "mode_change" }>, "senderId">;
+
 interface UseRoomSyncOptions {
   roomId: string;
   displayName: string;
   supabaseConfig?: SupabasePublicConfig | null;
   snapshotRef: React.MutableRefObject<RoomSnapshot>;
   onRemoteSnapshot: (incoming: RoomSnapshot) => void;
+  onRemoteDelta: (delta: DeltaBroadcast, senderId: string) => boolean;
 }
 
 interface UseRoomSyncResult {
@@ -40,6 +48,7 @@ interface UseRoomSyncResult {
   errorDetail: string | null;
   peers: PeerInfo[];
   remoteCursors: RemoteCursor[];
+  publishDelta: (delta: DeltaBroadcast, latestSnapshot: RoomSnapshot) => void;
   publishSnapshot: (snapshot: RoomSnapshot) => void;
   publishCursor: (payload: {
     square: Square | null;
@@ -49,10 +58,29 @@ interface UseRoomSyncResult {
   }) => void;
 }
 
-const CURSOR_THROTTLE_MS = 45;
-const CURSOR_TTL_MS = 3500;
+const CURSOR_THROTTLE_MS = 120;
+const CURSOR_TTL_MS = 3200;
 const LOCAL_PRESENCE_INTERVAL_MS = 4000;
 const LOCAL_PEER_TTL_MS = 11000;
+const RESYNC_THROTTLE_MS = 400;
+const WIRE_HISTORY_LIMIT = 16;
+
+function compactSnapshotForWire(snapshot: RoomSnapshot): RoomSnapshot {
+  if (snapshot.history.length <= WIRE_HISTORY_LIMIT) return snapshot;
+  const start = Math.max(
+    0,
+    Math.min(
+      snapshot.historyIndex - Math.floor(WIRE_HISTORY_LIMIT / 2),
+      snapshot.history.length - WIRE_HISTORY_LIMIT
+    )
+  );
+  const sliced = snapshot.history.slice(start, start + WIRE_HISTORY_LIMIT);
+  return {
+    ...snapshot,
+    history: sliced,
+    historyIndex: Math.max(0, Math.min(snapshot.historyIndex - start, sliced.length - 1)),
+  };
+}
 
 export function saveLocalRoomSnapshot(roomId: string, snapshot: RoomSnapshot): void {
   if (typeof window === "undefined") return;
@@ -91,6 +119,7 @@ export function useRoomSync({
   supabaseConfig,
   snapshotRef,
   onRemoteSnapshot,
+  onRemoteDelta,
 }: UseRoomSyncOptions): UseRoomSyncResult {
   const [identity] = useState(() => {
     const id = generateClientId();
@@ -118,14 +147,51 @@ export function useRoomSync({
   const broadcastRef = useRef<BroadcastChannel | null>(null);
   const isSubscribedRef = useRef<boolean>(false);
   const onRemoteSnapshotRef = useRef(onRemoteSnapshot);
+  const onRemoteDeltaRef = useRef(onRemoteDelta);
   const displayNameRef = useRef(displayName);
   const joinedAtRef = useRef<number>(0);
   const lastCursorSentRef = useRef<number>(0);
+  const lastResyncSentRef = useRef<number>(0);
+  const persistTimerRef = useRef<number | null>(null);
+  const pendingPersistRef = useRef<RoomSnapshot | null>(null);
   const localPeersRef = useRef<Record<string, { peer: PeerInfo; lastSeen: number }>>({});
 
   useEffect(() => {
     onRemoteSnapshotRef.current = onRemoteSnapshot;
   }, [onRemoteSnapshot]);
+
+  useEffect(() => {
+    onRemoteDeltaRef.current = onRemoteDelta;
+  }, [onRemoteDelta]);
+
+  const scheduleLocalPersist = useCallback(
+    (snapshot: RoomSnapshot) => {
+      pendingPersistRef.current = snapshot;
+      if (persistTimerRef.current !== null) return;
+      persistTimerRef.current = window.setTimeout(() => {
+        persistTimerRef.current = null;
+        const latest = pendingPersistRef.current;
+        pendingPersistRef.current = null;
+        if (latest) {
+          saveLocalRoomSnapshot(roomId, latest);
+        }
+      }, 0);
+    },
+    [roomId]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      if (pendingPersistRef.current) {
+        saveLocalRoomSnapshot(roomId, pendingPersistRef.current);
+        pendingPersistRef.current = null;
+      }
+    };
+  }, [roomId]);
 
   useEffect(() => {
     displayNameRef.current = sanitizeDisplayName(displayName);
@@ -178,6 +244,17 @@ export function useRoomSync({
     [transport]
   );
 
+  const requestStateThrottled = useCallback(() => {
+    const now = Date.now();
+    if (now - lastResyncSentRef.current < RESYNC_THROTTLE_MS) return;
+    lastResyncSentRef.current = now;
+    sendRaw({
+      type: "request_state",
+      senderId: identity.clientId,
+      sentAt: now,
+    });
+  }, [identity.clientId, sendRaw]);
+
   const handleIncomingMessage = useCallback(
     (message: SyncMessage) => {
       if (!message || message.senderId === identity.clientId) return;
@@ -188,7 +265,7 @@ export function useRoomSync({
           sendRaw({
             type: "state_update",
             senderId: identity.clientId,
-            snapshot: current,
+            snapshot: compactSnapshotForWire(current),
           });
         }
         return;
@@ -196,6 +273,25 @@ export function useRoomSync({
 
       if (message.type === "state_update") {
         onRemoteSnapshotRef.current(normalizeRoomSnapshot(message.snapshot));
+        scheduleLocalPersist(snapshotRef.current);
+        return;
+      }
+
+      if (
+        message.type === "play_move" ||
+        message.type === "position_fen" ||
+        message.type === "annotations_update" ||
+        message.type === "history_step" ||
+        message.type === "mode_change"
+      ) {
+        const { senderId, ...delta } = message;
+        const applied = onRemoteDeltaRef.current(delta, senderId);
+        if (applied) {
+          scheduleLocalPersist(snapshotRef.current);
+        } else if (message.version > snapshotRef.current.version) {
+          // Missed an intermediate update -> auto-heal cleanly with full compact state
+          requestStateThrottled();
+        }
         return;
       }
 
@@ -229,15 +325,13 @@ export function useRoomSync({
           peer: message.peer,
           lastSeen: Date.now(),
         };
-        const activeList = Object.values(localPeersRef.current).map((x) => x.peer);
-        setPeers(activeList);
+        setPeers(Object.values(localPeersRef.current).map((x) => x.peer));
         return;
       }
 
       if (message.type === "presence_leave") {
         delete localPeersRef.current[message.senderId];
-        const activeList = Object.values(localPeersRef.current).map((x) => x.peer);
-        setPeers(activeList);
+        setPeers(Object.values(localPeersRef.current).map((x) => x.peer));
         setRemoteCursorsMap((prev) => {
           if (!prev[message.senderId]) return prev;
           const next = { ...prev };
@@ -246,7 +340,7 @@ export function useRoomSync({
         });
       }
     },
-    [identity.clientId, sendRaw, snapshotRef]
+    [identity.clientId, requestStateThrottled, scheduleLocalPersist, sendRaw, snapshotRef]
   );
 
   useEffect(() => {
@@ -353,7 +447,6 @@ export function useRoomSync({
         .on("presence", { event: "sync" }, syncPresenceState)
         .on("presence", { event: "join" }, ({ key }) => {
           syncPresenceState();
-          // Also proactively push current board state when a new friend joins
           if (key !== identity.clientId && snapshotRef.current.version > 0) {
             void channel
               .send({
@@ -362,7 +455,7 @@ export function useRoomSync({
                 payload: {
                   type: "state_update",
                   senderId: identity.clientId,
-                  snapshot: snapshotRef.current,
+                  snapshot: compactSnapshotForWire(snapshotRef.current),
                 } satisfies SyncMessage,
               })
               .catch(() => {
@@ -399,7 +492,6 @@ export function useRoomSync({
           }
         });
 
-      // Mobile wake-up & network reconnect resync
       const handleWakeOrOnline = () => {
         if (document.visibilityState === "visible") {
           sendRequestAndTrack();
@@ -496,16 +588,25 @@ export function useRoomSync({
     transport,
   ]);
 
+  // Send compact delta over WebSocket FIRST, then defer localStorage write off the hot path!
+  const publishDelta = useCallback(
+    (delta: DeltaBroadcast, latestSnapshot: RoomSnapshot) => {
+      sendRaw({ ...delta, senderId: identity.clientId } as SyncMessage);
+      scheduleLocalPersist(latestSnapshot);
+    },
+    [identity.clientId, scheduleLocalPersist, sendRaw]
+  );
+
   const publishSnapshot = useCallback(
     (snapshot: RoomSnapshot) => {
-      saveLocalRoomSnapshot(roomId, snapshot);
       sendRaw({
         type: "state_update",
         senderId: identity.clientId,
-        snapshot,
+        snapshot: compactSnapshotForWire(snapshot),
       });
+      scheduleLocalPersist(snapshot);
     },
-    [identity.clientId, roomId, sendRaw]
+    [identity.clientId, scheduleLocalPersist, sendRaw]
   );
 
   const publishCursor = useCallback(
@@ -544,6 +645,7 @@ export function useRoomSync({
     errorDetail,
     peers,
     remoteCursors,
+    publishDelta,
     publishSnapshot,
     publishCursor,
   };

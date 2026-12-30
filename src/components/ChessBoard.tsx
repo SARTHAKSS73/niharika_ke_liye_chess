@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { memo, useMemo } from "react";
 import { Trash2, X } from "lucide-react";
 import { ChessPiece } from "./ChessPiece";
 import {
@@ -183,7 +183,7 @@ function renderArrowShape(
 
 const PROMOTION_TYPES: Exclude<PieceType, "p" | "k">[] = ["q", "r", "b", "n"];
 
-export function ChessBoard({
+export const ChessBoard = memo(function ChessBoard({
   boardRef,
   position,
   flipped,
@@ -233,6 +233,146 @@ export function ChessBoard({
     return list;
   }, [flipped]);
 
+  const squareCells = useMemo(() => {
+    return squares.map(({ square, row, col }) => {
+      const light = isLightSquare(square);
+      const piece = position[square];
+      const isSelected = selectedSquare === square;
+      const isHovered = hoverSquare === square;
+      const isLastMove =
+        lastMove?.from === square || lastMove?.to === square;
+      const isCheck = checkSquare === square;
+      const highlightColor = highlightMap.get(square);
+      const legal = legalMap.get(square);
+      const isDragOrigin = draggingFromSquare === square;
+
+      const bg = light ? palette.light : palette.dark;
+      const coordColor = light ? palette.lightCoord : palette.darkCoord;
+      const showRank = col === 0;
+      const showFile = row === 7;
+      const displayRank = flipped ? RANKS[7 - row] : RANKS[row];
+      const displayFile = flipped ? FILES[7 - col] : FILES[col];
+
+      return (
+        <div
+          key={square}
+          data-square={square}
+          className="relative flex items-center justify-center overflow-hidden"
+          style={{ backgroundColor: bg }}
+        >
+          {/* Last move subtle warm tint */}
+          {isLastMove && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundColor: light
+                  ? "rgba(234, 198, 92, 0.36)"
+                  : "rgba(234, 198, 92, 0.28)",
+              }}
+            />
+          )}
+
+          {/* User highlight overlay */}
+          {highlightColor && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundColor: ANNOTATION_COLORS[highlightColor].highlight,
+                boxShadow: `inset 0 0 0 2px ${ANNOTATION_COLORS[highlightColor].hex}`,
+              }}
+            />
+          )}
+
+          {/* Selected square */}
+          {isSelected && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundColor: "rgba(52, 211, 153, 0.30)",
+                boxShadow: "inset 0 0 0 2.5px rgba(16, 185, 129, 0.72)",
+              }}
+            />
+          )}
+
+          {/* Bright red check highlight */}
+          {isCheck && (
+            <div
+              className="animate-check-pulse pointer-events-none absolute inset-0"
+              style={{
+                background:
+                  "radial-gradient(circle, rgba(239,68,68,0.96) 0%, rgba(220,38,38,0.82) 52%, rgba(185,28,28,0.52) 100%)",
+                boxShadow: "inset 0 0 0 2.5px rgba(254, 202, 202, 0.72)",
+              }}
+            />
+          )}
+
+          {/* Drag target hover ring */}
+          {isHovered && (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                boxShadow: "inset 0 0 0 3px rgba(255, 255, 255, 0.72)",
+              }}
+            />
+          )}
+
+          {/* Coordinate labels */}
+          {showRank && (
+            <span
+              className="pointer-events-none absolute left-[4px] top-[2px] z-10 font-mono text-[9px] font-bold leading-none sm:text-[10px]"
+              style={{ color: coordColor, opacity: 0.85 }}
+            >
+              {displayRank}
+            </span>
+          )}
+          {showFile && (
+            <span
+              className="pointer-events-none absolute bottom-[2px] right-[4px] z-10 font-mono text-[9px] font-bold leading-none sm:text-[10px]"
+              style={{ color: coordColor, opacity: 0.85 }}
+            >
+              {displayFile}
+            </span>
+          )}
+
+          {/* Piece */}
+          {piece && (
+            <div
+              className={`pointer-events-none relative z-10 h-[84%] w-[84%] transition-opacity duration-100 ${
+                isDragOrigin ? "opacity-25 scale-95" : "opacity-100"
+              }`}
+            >
+              <ChessPiece piece={piece} />
+            </div>
+          )}
+
+          {/* Legal move indicator (Play Mode) */}
+          {legal && !legal.isCapture && (
+            <div className="pointer-events-none absolute z-20 h-[28%] w-[28%] rounded-full bg-slate-950/32 ring-1 ring-white/25" />
+          )}
+          {legal && legal.isCapture && (
+            <div className="pointer-events-none absolute inset-[5%] z-20 rounded-full border-[4.5px] border-slate-950/38 ring-1 ring-white/20 sm:border-[5px]" />
+          )}
+        </div>
+      );
+    });
+  }, [
+    checkSquare,
+    draggingFromSquare,
+    flipped,
+    highlightMap,
+    hoverSquare,
+    lastMove?.from,
+    lastMove?.to,
+    legalMap,
+    palette.dark,
+    palette.darkCoord,
+    palette.light,
+    palette.lightCoord,
+    position,
+    selectedSquare,
+    squares,
+  ]);
+
   return (
     <div className="relative w-full select-none">
       {/* Soft floating banner when dragging a piece outside the board to remove */}
@@ -273,127 +413,7 @@ export function ChessBoard({
           style={{ touchAction: "none" }}
           className={`relative grid aspect-square w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-lg ${cursorClass}`}
         >
-          {squares.map(({ square, row, col }) => {
-            const light = isLightSquare(square);
-            const piece = position[square];
-            const isSelected = selectedSquare === square;
-            const isHovered = hoverSquare === square;
-            const isLastMove =
-              lastMove?.from === square || lastMove?.to === square;
-            const isCheck = checkSquare === square;
-            const highlightColor = highlightMap.get(square);
-            const legal = legalMap.get(square);
-            const isDragOrigin = draggingFromSquare === square;
-
-            const bg = light ? palette.light : palette.dark;
-            const coordColor = light ? palette.lightCoord : palette.darkCoord;
-            const showRank = col === 0;
-            const showFile = row === 7;
-            const displayRank = flipped ? RANKS[7 - row] : RANKS[row];
-            const displayFile = flipped ? FILES[7 - col] : FILES[col];
-
-            return (
-              <div
-                key={square}
-                data-square={square}
-                className="relative flex items-center justify-center overflow-hidden"
-                style={{ backgroundColor: bg }}
-              >
-                {/* Last move subtle warm tint */}
-                {isLastMove && (
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    style={{
-                      backgroundColor: light
-                        ? "rgba(234, 198, 92, 0.36)"
-                        : "rgba(234, 198, 92, 0.28)",
-                    }}
-                  />
-                )}
-
-                {/* User highlight overlay */}
-                {highlightColor && (
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    style={{
-                      backgroundColor: ANNOTATION_COLORS[highlightColor].highlight,
-                      boxShadow: `inset 0 0 0 2px ${ANNOTATION_COLORS[highlightColor].hex}`,
-                    }}
-                  />
-                )}
-
-                {/* Selected square */}
-                {isSelected && (
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    style={{
-                      backgroundColor: "rgba(52, 211, 153, 0.30)",
-                      boxShadow: "inset 0 0 0 2.5px rgba(16, 185, 129, 0.72)",
-                    }}
-                  />
-                )}
-
-                {/* Bright red check highlight */}
-                {isCheck && (
-                  <div
-                    className="animate-check-pulse pointer-events-none absolute inset-0"
-                    style={{
-                      background:
-                        "radial-gradient(circle, rgba(239,68,68,0.96) 0%, rgba(220,38,38,0.82) 52%, rgba(185,28,28,0.52) 100%)",
-                      boxShadow: "inset 0 0 0 2.5px rgba(254, 202, 202, 0.72)",
-                    }}
-                  />
-                )}
-
-                {/* Drag target hover ring */}
-                {isHovered && (
-                  <div
-                    className="pointer-events-none absolute inset-0"
-                    style={{
-                      boxShadow: "inset 0 0 0 3px rgba(255, 255, 255, 0.72)",
-                    }}
-                  />
-                )}
-
-                {/* Coordinate labels */}
-                {showRank && (
-                  <span
-                    className="pointer-events-none absolute left-[4px] top-[2px] z-10 font-mono text-[9px] font-bold leading-none sm:text-[10px]"
-                    style={{ color: coordColor, opacity: 0.85 }}
-                  >
-                    {displayRank}
-                  </span>
-                )}
-                {showFile && (
-                  <span
-                    className="pointer-events-none absolute bottom-[2px] right-[4px] z-10 font-mono text-[9px] font-bold leading-none sm:text-[10px]"
-                    style={{ color: coordColor, opacity: 0.85 }}
-                  >
-                    {displayFile}
-                  </span>
-                )}
-
-                {/* Piece */}
-                {piece && (
-                  <div
-                    className={`pointer-events-none relative z-10 h-[84%] w-[84%] transition-opacity duration-100 ${
-                      isDragOrigin ? "opacity-25 scale-95" : "opacity-100"
-                    }`}
-                  >
-                    <ChessPiece piece={piece} />
-                  </div>
-                )}
-
-                {/* Legal move indicator (Play Mode) */}
-                {legal && !legal.isCapture && (
-                  <div className="pointer-events-none absolute z-20 h-[28%] w-[28%] rounded-full bg-slate-950/32 ring-1 ring-white/25" />
-                )}
-                {legal && legal.isCapture && (
-                  <div className="pointer-events-none absolute inset-[5%] z-20 rounded-full border-[4.5px] border-slate-950/38 ring-1 ring-white/20 sm:border-[5px]" />
-                )}
-              </div>
-            );
-          })}
+          {squareCells}
 
           {/* Arrows SVG Layer */}
           <svg
@@ -423,7 +443,7 @@ export function ChessBoard({
             return (
               <div
                 key={cursor.clientId}
-                className="pointer-events-none absolute z-30 transition-[left,top] duration-75 ease-out"
+                className="pointer-events-none absolute z-30 transition-[left,top] duration-[120ms] ease-linear"
                 style={{
                   left: `${Math.max(0, Math.min(1, displayX)) * 100}%`,
                   top: `${Math.max(0, Math.min(1, displayY)) * 100}%`,
@@ -486,4 +506,4 @@ export function ChessBoard({
       </div>
     </div>
   );
-}
+});

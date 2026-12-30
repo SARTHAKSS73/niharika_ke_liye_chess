@@ -59,8 +59,9 @@ export function getSupabaseBrowserClient(
   if (!client) {
     client = createClient(config.url, config.key, {
       realtime: {
+        heartbeatIntervalMs: 15000,
         params: {
-          eventsPerSecond: 30,
+          eventsPerSecond: 40,
         },
       },
       auth: {

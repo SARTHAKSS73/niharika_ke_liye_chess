@@ -34,8 +34,8 @@ import {
 } from "@/lib/room";
 import {
   loadLocalRoomSnapshot,
-  saveLocalRoomSnapshot,
   useRoomSync,
+  type DeltaBroadcast,
 } from "@/hooks/useRoomSync";
 import type { SupabasePublicConfig } from "@/lib/supabase";
 import type {
@@ -225,12 +225,94 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
 
       snapshotRef.current = incoming;
       setSnapshot(incoming);
-      saveLocalRoomSnapshot(roomId, incoming);
       setPendingPromotion(null);
       setModeNotice(null);
       setSelectedSquare(null);
     },
-    [roomId]
+    []
+  );
+
+  const handleRemoteDelta = useCallback(
+    (delta: DeltaBroadcast, senderId: string): boolean => {
+      const current = snapshotRef.current;
+
+      // Ignore duplicate/stale packets
+      if (delta.version <= current.version) return true;
+      // If we missed an intermediate version, ask caller to trigger auto-resync!
+      if (delta.baseVersion !== current.version) return false;
+
+      let next: RoomSnapshot | null = null;
+
+      if (delta.type === "play_move") {
+        const pos = getCurrentPosition(current);
+        const result = tryLegalMove(pos, delta.from, delta.to, delta.promotion);
+        if (!result.ok) return false;
+        const pushed = pushHistoryPosition(current, result.nextState, senderId);
+        next = {
+          ...pushed,
+          version: delta.version,
+          updatedAt: delta.updatedAt,
+          updatedBy: senderId,
+        };
+      } else if (delta.type === "position_fen") {
+        const parsed = fenToPositionState(delta.fen);
+        if (!parsed.ok) return false;
+        const nextPos: BoardPositionState = {
+          ...parsed.state,
+          lastMove: delta.lastMove,
+        };
+        const pushed = pushHistoryPosition(current, nextPos, senderId);
+        next = {
+          ...pushed,
+          version: delta.version,
+          updatedAt: delta.updatedAt,
+          updatedBy: senderId,
+          mode: delta.mode,
+          arrows: delta.arrows ?? current.arrows,
+          highlights: delta.highlights ?? current.highlights,
+        };
+      } else if (delta.type === "annotations_update") {
+        next = {
+          ...current,
+          version: delta.version,
+          updatedAt: delta.updatedAt,
+          updatedBy: senderId,
+          arrows: delta.arrows,
+          highlights: delta.highlights,
+        };
+      } else if (delta.type === "history_step") {
+        if (delta.historyIndex < 0 || delta.historyIndex >= current.history.length) {
+          return false;
+        }
+        next = {
+          ...current,
+          version: delta.version,
+          updatedAt: delta.updatedAt,
+          updatedBy: senderId,
+          historyIndex: delta.historyIndex,
+        };
+      } else if (delta.type === "mode_change") {
+        next = {
+          ...current,
+          version: delta.version,
+          updatedAt: delta.updatedAt,
+          updatedBy: senderId,
+          mode: delta.mode,
+        };
+      }
+
+      if (!next) return false;
+
+      snapshotRef.current = next;
+      setSnapshot(next);
+      if (delta.type !== "annotations_update") {
+        setPendingPromotion(null);
+        setModeNotice(null);
+        setSelectedSquare(null);
+      }
+      return true;
+    },
+    []
   );
 
   const {
@@ -241,7 +323,7 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     errorDetail,
     peers,
     remoteCursors,
-    publishSnapshot,
+    publishDelta,
     publishCursor,
   } = useRoomSync({
     roomId,
@@ -249,17 +331,23 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     supabaseConfig,
     snapshotRef,
     onRemoteSnapshot: handleRemoteSnapshot,
+    onRemoteDelta: handleRemoteDelta,
   });
 
-  const commitSnapshot = useCallback(
-    (updater: (prev: RoomSnapshot) => RoomSnapshot) => {
-      const next = updater(snapshotRef.current);
-      if (next === snapshotRef.current) return;
+  const commitWithDelta = useCallback(
+    (
+      updater: (prev: RoomSnapshot) => RoomSnapshot,
+      buildDelta: (prev: RoomSnapshot, next: RoomSnapshot) => DeltaBroadcast
+    ) => {
+      const prev = snapshotRef.current;
+      const next = updater(prev);
+      if (next === prev) return;
       snapshotRef.current = next;
+      // Broadcast tiny ~120B delta over WebSocket FIRST, then update React state!
+      publishDelta(buildDelta(prev, next), next);
       setSnapshot(next);
-      publishSnapshot(next);
     },
-    [publishSnapshot]
+    [publishDelta]
   );
 
   const handleChangeName = useCallback((name: string) => {
@@ -331,12 +419,40 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     []
   );
 
-  const pushPosition = useCallback(
-    (nextPos: BoardPositionState) => {
+  const pushPositionFen = useCallback(
+    (
+      nextPos: BoardPositionState,
+      options?: {
+        mode?: BoardMode;
+        arrows?: RoomSnapshot["arrows"];
+        highlights?: RoomSnapshot["highlights"];
+      }
+    ) => {
       setModeNotice(null);
-      commitSnapshot((prev) => pushHistoryPosition(prev, nextPos, clientId));
+      commitWithDelta(
+        (prev) => {
+          const pushed = pushHistoryPosition(prev, nextPos, clientId);
+          return {
+            ...pushed,
+            mode: options?.mode ?? pushed.mode,
+            arrows: options?.arrows ?? pushed.arrows,
+            highlights: options?.highlights ?? pushed.highlights,
+          };
+        },
+        (prev, next) => ({
+          type: "position_fen",
+          baseVersion: prev.version,
+          version: next.version,
+          updatedAt: next.updatedAt,
+          fen: boardStateToFen(nextPos),
+          mode: next.mode,
+          lastMove: nextPos.lastMove,
+          ...(options?.arrows !== undefined ? { arrows: next.arrows } : {}),
+          ...(options?.highlights !== undefined ? { highlights: next.highlights } : {}),
+        })
+      );
     },
-    [clientId, commitSnapshot]
+    [clientId, commitWithDelta]
   );
 
   const applyMove = useCallback(
@@ -358,7 +474,19 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
           setPendingPromotion(null);
           setSelectedSquare(null);
           setIllegalToast(null);
-          pushPosition(result.nextState);
+          setModeNotice(null);
+          commitWithDelta(
+            (prev) => pushHistoryPosition(prev, result.nextState, clientId),
+            (prev, next) => ({
+              type: "play_move",
+              baseVersion: prev.version,
+              version: next.version,
+              updatedAt: next.updatedAt,
+              from,
+              to,
+              ...(promotion ? { promotion } : {}),
+            })
+          );
           return true;
         }
         if (result.needsPromotion) {
@@ -393,10 +521,10 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
       };
 
       setSelectedSquare(null);
-      pushPosition(nextPos);
+      pushPositionFen(nextPos);
       return true;
     },
-    [pushPosition, triggerIllegalFeedback]
+    [clientId, commitWithDelta, pushPositionFen, triggerIllegalFeedback]
   );
 
   const placePieceOnSquare = useCallback(
@@ -412,7 +540,7 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
         nextMap[target] = piece;
       }
 
-      pushPosition({
+      pushPositionFen({
         position: nextMap,
         turn: pos.turn,
         castling: normalizeCastling(pos.castling, nextMap),
@@ -423,7 +551,7 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
         lastSan: null,
       });
     },
-    [pushPosition]
+    [pushPositionFen]
   );
 
   const deletePieceOnSquare = useCallback(
@@ -437,7 +565,7 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
       delete nextMap[target];
 
       setSelectedSquare((prev) => (prev === target ? null : prev));
-      pushPosition({
+      pushPositionFen({
         position: nextMap,
         turn: pos.turn,
         castling: normalizeCastling(pos.castling, nextMap),
@@ -448,44 +576,64 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
         lastSan: null,
       });
     },
-    [pushPosition]
+    [pushPositionFen]
   );
 
   const toggleHighlightSquare = useCallback(
     (square: Square, color: AnnotationColor) => {
-      commitSnapshot((prev) => {
-        const existing = prev.highlights.find((h) => h.square === square);
-        const nextHighlights = !existing
-          ? [...prev.highlights, { square, color }]
-          : existing.color === color
-            ? prev.highlights.filter((h) => h.square !== square)
-            : prev.highlights.map((h) =>
-                h.square === square ? { ...h, color } : h
-              );
+      commitWithDelta(
+        (prev) => {
+          const existing = prev.highlights.find((h) => h.square === square);
+          const nextHighlights = !existing
+            ? [...prev.highlights, { square, color }]
+            : existing.color === color
+              ? prev.highlights.filter((h) => h.square !== square)
+              : prev.highlights.map((h) =>
+                  h.square === square ? { ...h, color } : h
+                );
 
-        return {
-          ...prev,
-          version: prev.version + 1,
-          updatedAt: Date.now(),
-          updatedBy: clientId,
-          highlights: nextHighlights,
-        };
-      });
+          return {
+            ...prev,
+            version: prev.version + 1,
+            updatedAt: Date.now(),
+            updatedBy: clientId,
+            highlights: nextHighlights,
+          };
+        },
+        (prev, next) => ({
+          type: "annotations_update",
+          baseVersion: prev.version,
+          version: next.version,
+          updatedAt: next.updatedAt,
+          arrows: next.arrows,
+          highlights: next.highlights,
+        })
+      );
     },
-    [clientId, commitSnapshot]
+    [clientId, commitWithDelta]
   );
 
   const toggleBoardArrow = useCallback(
     (from: Square, to: Square, color: AnnotationColor) => {
-      commitSnapshot((prev) => ({
-        ...prev,
-        version: prev.version + 1,
-        updatedAt: Date.now(),
-        updatedBy: clientId,
-        arrows: toggleArrow(prev.arrows, from, to, color),
-      }));
+      commitWithDelta(
+        (prev) => ({
+          ...prev,
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+          updatedBy: clientId,
+          arrows: toggleArrow(prev.arrows, from, to, color),
+        }),
+        (prev, next) => ({
+          type: "annotations_update",
+          baseVersion: prev.version,
+          version: next.version,
+          updatedAt: next.updatedAt,
+          arrows: next.arrows,
+          highlights: next.highlights,
+        })
+      );
     },
-    [clientId, commitSnapshot]
+    [clientId, commitWithDelta]
   );
 
   // Global pointer tracking for smooth drag-and-drop & live arrows across mouse + touch
@@ -819,26 +967,29 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
         setStampPiece(null);
         setActiveTool((prev) => (prev === "erase" ? "move" : prev));
         setModeNotice(null);
-        commitSnapshot((prev) => {
-          const withSyncedPos = pushHistoryPosition(prev, synced.state, clientId);
-          return {
-            ...withSyncedPos,
-            mode: "play",
-          };
-        });
+        pushPositionFen(synced.state, { mode: "play" });
         return;
       }
 
       setModeNotice(null);
-      commitSnapshot((prev) => ({
-        ...prev,
-        version: prev.version + 1,
-        updatedAt: Date.now(),
-        updatedBy: clientId,
-        mode: "setup",
-      }));
+      commitWithDelta(
+        (prev) => ({
+          ...prev,
+          version: prev.version + 1,
+          updatedAt: Date.now(),
+          updatedBy: clientId,
+          mode: "setup",
+        }),
+        (prev, next) => ({
+          type: "mode_change",
+          baseVersion: prev.version,
+          version: next.version,
+          updatedAt: next.updatedAt,
+          mode: "setup",
+        })
+      );
     },
-    [clientId, commitSnapshot]
+    [clientId, commitWithDelta, pushPositionFen]
   );
 
   const handleChangeTurn = useCallback(
@@ -846,14 +997,14 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
       if (snapshotRef.current.mode !== "setup") return;
       const pos = getCurrentPosition(snapshotRef.current);
       if (pos.turn === turn) return;
-      pushPosition({
+      pushPositionFen({
         ...pos,
         turn,
         enPassant: "-",
         lastSan: null,
       });
     },
-    [pushPosition]
+    [pushPositionFen]
   );
 
   const handleUndo = useCallback(() => {
@@ -863,14 +1014,23 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     setPendingPromotion(null);
     setModeNotice(null);
     setIllegalToast(null);
-    commitSnapshot((prev) => ({
-      ...prev,
-      version: prev.version + 1,
-      updatedAt: Date.now(),
-      updatedBy: clientId,
-      historyIndex: Math.max(0, prev.historyIndex - 1),
-    }));
-  }, [clientId, commitSnapshot]);
+    commitWithDelta(
+      (prev) => ({
+        ...prev,
+        version: prev.version + 1,
+        updatedAt: Date.now(),
+        updatedBy: clientId,
+        historyIndex: Math.max(0, prev.historyIndex - 1),
+      }),
+      (prev, next) => ({
+        type: "history_step",
+        baseVersion: prev.version,
+        version: next.version,
+        updatedAt: next.updatedAt,
+        historyIndex: next.historyIndex,
+      })
+    );
+  }, [clientId, commitWithDelta]);
 
   const handleRedo = useCallback(() => {
     const current = snapshotRef.current;
@@ -879,14 +1039,23 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     setPendingPromotion(null);
     setModeNotice(null);
     setIllegalToast(null);
-    commitSnapshot((prev) => ({
-      ...prev,
-      version: prev.version + 1,
-      updatedAt: Date.now(),
-      updatedBy: clientId,
-      historyIndex: Math.min(prev.history.length - 1, prev.historyIndex + 1),
-    }));
-  }, [clientId, commitSnapshot]);
+    commitWithDelta(
+      (prev) => ({
+        ...prev,
+        version: prev.version + 1,
+        updatedAt: Date.now(),
+        updatedBy: clientId,
+        historyIndex: Math.min(prev.history.length - 1, prev.historyIndex + 1),
+      }),
+      (prev, next) => ({
+        type: "history_step",
+        baseVersion: prev.version,
+        version: next.version,
+        updatedAt: next.updatedAt,
+        historyIndex: next.historyIndex,
+      })
+    );
+  }, [clientId, commitWithDelta]);
 
   // Keyboard shortcuts: Undo/Redo & Escape
   useEffect(() => {
@@ -934,31 +1103,23 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     setPendingPromotion(null);
     setModeNotice(null);
     setIllegalToast(null);
-    commitSnapshot((prev) => {
-      const next = pushHistoryPosition(prev, createStartPositionState(), clientId);
-      return {
-        ...next,
-        arrows: [],
-        highlights: [],
-      };
+    pushPositionFen(createStartPositionState(), {
+      arrows: [],
+      highlights: [],
     });
-  }, [clientId, commitSnapshot]);
+  }, [pushPositionFen]);
 
   const handleClearBoard = useCallback(() => {
     setSelectedSquare(null);
     setPendingPromotion(null);
     setModeNotice(null);
     setIllegalToast(null);
-    commitSnapshot((prev) => {
-      const next = pushHistoryPosition(prev, createEmptyPositionState("w"), clientId);
-      return {
-        ...next,
-        mode: "setup",
-        arrows: [],
-        highlights: [],
-      };
+    pushPositionFen(createEmptyPositionState("w"), {
+      mode: "setup",
+      arrows: [],
+      highlights: [],
     });
-  }, [clientId, commitSnapshot]);
+  }, [pushPositionFen]);
 
   const handleClearArrows = useCallback(() => {
     if (
@@ -967,15 +1128,25 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
     ) {
       return;
     }
-    commitSnapshot((prev) => ({
-      ...prev,
-      version: prev.version + 1,
-      updatedAt: Date.now(),
-      updatedBy: clientId,
-      arrows: [],
-      highlights: [],
-    }));
-  }, [clientId, commitSnapshot]);
+    commitWithDelta(
+      (prev) => ({
+        ...prev,
+        version: prev.version + 1,
+        updatedAt: Date.now(),
+        updatedBy: clientId,
+        arrows: [],
+        highlights: [],
+      }),
+      (prev, next) => ({
+        type: "annotations_update",
+        baseVersion: prev.version,
+        version: next.version,
+        updatedAt: next.updatedAt,
+        arrows: [],
+        highlights: [],
+      })
+    );
+  }, [clientId, commitWithDelta]);
 
   const handleLoadFen = useCallback(
     (fen: string) => {
@@ -987,18 +1158,13 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
       setIllegalToast(null);
       const synced = syncStateForPlayMode(parsed.state);
       const isPlayLegal = synced.ok && validateForPlayMode(parsed.state).ok;
-      commitSnapshot((prev) => {
-        const nextState = isPlayLegal ? synced.state : parsed.state;
-        const next = pushHistoryPosition(prev, nextState, clientId);
-        return {
-          ...next,
-          mode: isPlayLegal ? prev.mode : "setup",
-          arrows: [],
-          highlights: [],
-        };
+      pushPositionFen(isPlayLegal ? synced.state : parsed.state, {
+        mode: isPlayLegal ? snapshotRef.current.mode : "setup",
+        arrows: [],
+        highlights: [],
       });
     },
-    [clientId, commitSnapshot]
+    [pushPositionFen]
   );
 
   const handleLoadPreset = useCallback(
@@ -1013,21 +1179,55 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
       const synced = syncStateForPlayMode(parsed.state);
       const targetMode = preset.recommendedMode ?? "play";
       const usePlay = targetMode === "play" && synced.ok;
-      commitSnapshot((prev) => {
-        const next = pushHistoryPosition(
-          prev,
-          usePlay ? synced.state : parsed.state,
-          clientId
-        );
-        return {
-          ...next,
-          mode: usePlay ? "play" : "setup",
-          arrows: preset.arrows ?? [],
-          highlights: preset.highlights ?? [],
-        };
+      pushPositionFen(usePlay ? synced.state : parsed.state, {
+        mode: usePlay ? "play" : "setup",
+        arrows: preset.arrows ?? [],
+        highlights: preset.highlights ?? [],
       });
     },
-    [clientId, commitSnapshot]
+    [pushPositionFen]
+  );
+
+  const handleSelectStamp = useCallback((piece: PieceCode | null) => {
+    setStampPiece(piece);
+    if (piece) setActiveTool("move");
+  }, []);
+
+  const handleSelectErase = useCallback(() => {
+    setStampPiece(null);
+    setSelectedSquare(null);
+    setActiveTool((prev) => (prev === "erase" ? "move" : "erase"));
+  }, []);
+
+  const handleSwitchToSetupMode = useCallback(() => {
+    handleChangeMode("setup");
+  }, [handleChangeMode]);
+
+  const handleChangeTool = useCallback((tool: InteractionTool) => {
+    setStampPiece(null);
+    setSelectedSquare(null);
+    setActiveTool(tool);
+  }, []);
+
+  const handleFlipBoard = useCallback(() => {
+    setFlipped((f) => !f);
+  }, []);
+
+  const handleOpenFenModal = useCallback(() => {
+    setFenModalOpen(true);
+  }, []);
+
+  const handleCancelPromotion = useCallback(() => {
+    setPendingPromotion(null);
+  }, []);
+
+  const handleSelectPromotion = useCallback(
+    (piece: Exclude<PieceType, "p" | "k">) => {
+      if (pendingPromotion) {
+        applyMove(pendingPromotion.from, pendingPromotion.to, piece);
+      }
+    },
+    [applyMove, pendingPromotion]
   );
 
   const previewArrow: PreviewArrow | null =
@@ -1129,16 +1329,9 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
               mode={snapshot.mode}
               activeTool={activeTool}
               stampPiece={stampPiece}
-              onSelectStamp={(piece) => {
-                setStampPiece(piece);
-                if (piece) setActiveTool("move");
-              }}
-              onSelectErase={() => {
-                setStampPiece(null);
-                setSelectedSquare(null);
-                setActiveTool((prev) => (prev === "erase" ? "move" : "erase"));
-              }}
-              onSwitchToSetupMode={() => handleChangeMode("setup")}
+              onSelectStamp={handleSelectStamp}
+              onSelectErase={handleSelectErase}
+              onSwitchToSetupMode={handleSwitchToSetupMode}
               onStartPaletteDrag={handleStartPaletteDrag}
             />
           </div>
@@ -1231,12 +1424,8 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
               remoteCursors={remoteCursors}
               cursorClass={cursorClass}
               pendingPromotion={pendingPromotion}
-              onSelectPromotion={(piece) => {
-                if (pendingPromotion) {
-                  applyMove(pendingPromotion.from, pendingPromotion.to, piece);
-                }
-              }}
-              onCancelPromotion={() => setPendingPromotion(null)}
+              onSelectPromotion={handleSelectPromotion}
+              onCancelPromotion={handleCancelPromotion}
               onBoardPointerDown={handleBoardPointerDown}
               onBoardPointerMove={handleBoardPointerMove}
               onBoardPointerLeave={handleBoardPointerLeave}
@@ -1275,20 +1464,16 @@ export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
               currentFen={currentFen}
               onChangeMode={handleChangeMode}
               onChangeTurn={handleChangeTurn}
-              onChangeTool={(tool) => {
-                setStampPiece(null);
-                setSelectedSquare(null);
-                setActiveTool(tool);
-              }}
+              onChangeTool={handleChangeTool}
               onChangeColor={setActiveColor}
               onChangeTheme={handleChangeTheme}
               onUndo={handleUndo}
               onRedo={handleRedo}
               onStartPosition={handleStartPosition}
               onClearBoard={handleClearBoard}
-              onFlipBoard={() => setFlipped((f) => !f)}
+              onFlipBoard={handleFlipBoard}
               onClearArrows={handleClearArrows}
-              onOpenFenModal={() => setFenModalOpen(true)}
+              onOpenFenModal={handleOpenFenModal}
             />
           </div>
         </div>
