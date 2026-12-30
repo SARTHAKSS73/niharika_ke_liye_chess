@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { normalizeRoomSnapshot } from "@/lib/chess";
-import { getSupabaseBrowserClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+  type SupabasePublicConfig,
+} from "@/lib/supabase";
 import {
   generateClientId,
   pickPeerAccent,
@@ -23,6 +27,7 @@ import type {
 interface UseRoomSyncOptions {
   roomId: string;
   displayName: string;
+  supabaseConfig?: SupabasePublicConfig | null;
   snapshotRef: React.MutableRefObject<RoomSnapshot>;
   onRemoteSnapshot: (incoming: RoomSnapshot) => void;
 }
@@ -32,6 +37,7 @@ interface UseRoomSyncResult {
   accent: string;
   transport: SyncTransport;
   status: SyncConnectionStatus;
+  errorDetail: string | null;
   peers: PeerInfo[];
   remoteCursors: RemoteCursor[];
   publishSnapshot: (snapshot: RoomSnapshot) => void;
@@ -82,6 +88,7 @@ export function loadLocalRoomSnapshot(roomId: string): RoomSnapshot | null {
 export function useRoomSync({
   roomId,
   displayName,
+  supabaseConfig,
   snapshotRef,
   onRemoteSnapshot,
 }: UseRoomSyncOptions): UseRoomSyncResult {
@@ -90,13 +97,18 @@ export function useRoomSync({
     return { clientId: id, accent: pickPeerAccent(id) };
   });
 
-  const supabaseConfigured = isSupabaseConfigured();
+  const supabaseUrl = supabaseConfig?.url ?? "";
+  const supabaseKey = supabaseConfig?.key ?? "";
+  const supabaseConfigured = isSupabaseConfigured(
+    supabaseConfig === undefined ? undefined : supabaseConfig
+  );
   const [transport] = useState<SyncTransport>(
     supabaseConfigured ? "supabase" : "local"
   );
   const [status, setStatus] = useState<SyncConnectionStatus>(
     supabaseConfigured ? "connecting" : "local"
   );
+  const [errorDetail, setErrorDetail] = useState<string | null>(null);
   const [peers, setPeers] = useState<PeerInfo[]>([]);
   const [remoteCursorsMap, setRemoteCursorsMap] = useState<
     Record<string, RemoteCursor>
@@ -104,6 +116,7 @@ export function useRoomSync({
 
   const channelRef = useRef<RealtimeChannel | null>(null);
   const broadcastRef = useRef<BroadcastChannel | null>(null);
+  const isSubscribedRef = useRef<boolean>(false);
   const onRemoteSnapshotRef = useRef(onRemoteSnapshot);
   const displayNameRef = useRef(displayName);
   const joinedAtRef = useRef<number>(0);
@@ -117,13 +130,17 @@ export function useRoomSync({
   useEffect(() => {
     displayNameRef.current = sanitizeDisplayName(displayName);
     const channel = channelRef.current;
-    if (channel && transport === "supabase") {
-      void channel.track({
-        clientId: identity.clientId,
-        name: displayNameRef.current,
-        accent: identity.accent,
-        joinedAt: joinedAtRef.current || Date.now(),
-      });
+    if (channel && transport === "supabase" && isSubscribedRef.current) {
+      void channel
+        .track({
+          clientId: identity.clientId,
+          name: displayNameRef.current,
+          accent: identity.accent,
+          joinedAt: joinedAtRef.current || Date.now(),
+        })
+        .catch(() => {
+          // ignore transient track error during reconnect
+        });
     }
     if (broadcastRef.current && transport === "local") {
       const msg: SyncMessage = {
@@ -145,11 +162,15 @@ export function useRoomSync({
       if (transport === "supabase") {
         const channel = channelRef.current;
         if (!channel) return;
-        void channel.send({
-          type: "broadcast",
-          event: "sync",
-          payload: message,
-        });
+        void channel
+          .send({
+            type: "broadcast",
+            event: "sync",
+            payload: message,
+          })
+          .catch(() => {
+            // ignore send errors while reconnecting
+          });
       } else {
         broadcastRef.current?.postMessage(message);
       }
@@ -232,7 +253,6 @@ export function useRoomSync({
     joinedAtRef.current = Date.now();
     const channelName = `nklc-room:${roomId}`;
 
-    // Periodic cleanup for stale remote cursors and local tab presence
     const cleanupTimer = window.setInterval(() => {
       const now = Date.now();
       setRemoteCursorsMap((prev) => {
@@ -263,7 +283,9 @@ export function useRoomSync({
     }, 1000);
 
     if (transport === "supabase") {
-      const supabase = getSupabaseBrowserClient();
+      const override =
+        supabaseUrl && supabaseKey ? { url: supabaseUrl, key: supabaseKey } : undefined;
+      const supabase = getSupabaseBrowserClient(override);
       if (!supabase) {
         window.clearInterval(cleanupTimer);
         return;
@@ -276,6 +298,7 @@ export function useRoomSync({
         },
       });
       channelRef.current = channel;
+      isSubscribedRef.current = false;
 
       const syncPresenceState = () => {
         const state = channel.presenceState<PeerInfo>();
@@ -296,11 +319,57 @@ export function useRoomSync({
         setPeers(list);
       };
 
+      const sendRequestAndTrack = () => {
+        if (!isSubscribedRef.current) return;
+        void channel
+          .send({
+            type: "broadcast",
+            event: "sync",
+            payload: {
+              type: "request_state",
+              senderId: identity.clientId,
+              sentAt: Date.now(),
+            } satisfies SyncMessage,
+          })
+          .catch(() => {
+            // ignore transient error
+          });
+        void channel
+          .track({
+            clientId: identity.clientId,
+            name: displayNameRef.current,
+            accent: identity.accent,
+            joinedAt: joinedAtRef.current,
+          })
+          .catch(() => {
+            // ignore transient error
+          });
+      };
+
       channel
         .on("broadcast", { event: "sync" }, ({ payload }) => {
           handleIncomingMessage(payload as SyncMessage);
         })
         .on("presence", { event: "sync" }, syncPresenceState)
+        .on("presence", { event: "join" }, ({ key }) => {
+          syncPresenceState();
+          // Also proactively push current board state when a new friend joins
+          if (key !== identity.clientId && snapshotRef.current.version > 0) {
+            void channel
+              .send({
+                type: "broadcast",
+                event: "sync",
+                payload: {
+                  type: "state_update",
+                  senderId: identity.clientId,
+                  snapshot: snapshotRef.current,
+                } satisfies SyncMessage,
+              })
+              .catch(() => {
+                // ignore transient error
+              });
+          }
+        })
         .on("presence", { event: "leave" }, ({ key }) => {
           syncPresenceState();
           setRemoteCursorsMap((prev) => {
@@ -310,39 +379,46 @@ export function useRoomSync({
             return next;
           });
         })
-        .subscribe(async (state) => {
+        .subscribe((state, err) => {
           if (state === "SUBSCRIBED") {
+            isSubscribedRef.current = true;
             setStatus("connected");
-            await channel.track({
-              clientId: identity.clientId,
-              name: displayNameRef.current,
-              accent: identity.accent,
-              joinedAt: joinedAtRef.current,
-            });
-            channel.send({
-              type: "broadcast",
-              event: "sync",
-              payload: {
-                type: "request_state",
-                senderId: identity.clientId,
-                sentAt: Date.now(),
-              } satisfies SyncMessage,
-            });
+            setErrorDetail(null);
+            sendRequestAndTrack();
           } else if (state === "CHANNEL_ERROR" || state === "TIMED_OUT") {
+            isSubscribedRef.current = false;
             setStatus("error");
+            setErrorDetail(
+              err instanceof Error
+                ? err.message
+                : `Supabase Realtime status: ${state}`
+            );
           } else if (state === "CLOSED") {
+            isSubscribedRef.current = false;
             setStatus("connecting");
           }
         });
 
+      // Mobile wake-up & network reconnect resync
+      const handleWakeOrOnline = () => {
+        if (document.visibilityState === "visible") {
+          sendRequestAndTrack();
+        }
+      };
+      document.addEventListener("visibilitychange", handleWakeOrOnline);
+      window.addEventListener("online", handleWakeOrOnline);
+
       return () => {
+        isSubscribedRef.current = false;
         window.clearInterval(cleanupTimer);
+        document.removeEventListener("visibilitychange", handleWakeOrOnline);
+        window.removeEventListener("online", handleWakeOrOnline);
         channelRef.current = null;
         void supabase.removeChannel(channel);
       };
     }
 
-    // Fallback: BroadcastChannel + localStorage for instant zero-config local multi-tab sync
+    // Fallback: BroadcastChannel + localStorage for local same-browser multi-tab sync
     let bc: BroadcastChannel | null = null;
     let pingTimer: number | null = null;
 
@@ -414,6 +490,9 @@ export function useRoomSync({
     identity.accent,
     identity.clientId,
     roomId,
+    snapshotRef,
+    supabaseKey,
+    supabaseUrl,
     transport,
   ]);
 
@@ -462,6 +541,7 @@ export function useRoomSync({
     accent: identity.accent,
     transport,
     status,
+    errorDetail,
     peers,
     remoteCursors,
     publishSnapshot,

@@ -140,7 +140,7 @@ const PIECE_TO_CHAR: Record<PieceCode, string> = {
 };
 
 export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
-export const MAX_HISTORY_LENGTH = 160;
+export const MAX_HISTORY_LENGTH = 50;
 
 export function makeArrowId(from: Square, to: Square): string {
   return `${from}-${to}`;

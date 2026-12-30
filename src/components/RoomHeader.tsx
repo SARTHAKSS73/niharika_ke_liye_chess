@@ -22,6 +22,7 @@ interface RoomHeaderProps {
   onChangeName: (name: string) => void;
   transport: SyncTransport;
   status: SyncConnectionStatus;
+  errorDetail?: string | null;
   peers: PeerInfo[];
 }
 
@@ -32,6 +33,7 @@ export function RoomHeader({
   onChangeName,
   transport,
   status,
+  errorDetail,
   peers,
 }: RoomHeaderProps) {
   const [copied, setCopied] = useState(false);
@@ -270,21 +272,26 @@ export function RoomHeader({
                 </div>
 
                 {transport === "supabase" ? (
-                  <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                    Moves, spare pieces, arrows, highlights, and undo/redo sync
-                    instantly across devices via Supabase Realtime Broadcast &
-                    Presence.
-                  </p>
+                  <div className="mt-2 space-y-1.5 text-xs leading-relaxed text-slate-300">
+                    <p>
+                      {status === "error"
+                        ? "Could not connect to Supabase Realtime."
+                        : `Connected to room/${roomId} — ${totalConnected} online. Moves, arrows, highlights, and undo/redo sync across devices.`}
+                    </p>
+                    {errorDetail && (
+                      <p className="rounded-lg border border-rose-400/25 bg-rose-950/50 px-2 py-1 font-mono text-[10px] text-rose-200">
+                        {errorDetail}
+                      </p>
+                    )}
+                  </div>
                 ) : (
                   <div className="mt-2 space-y-2 text-xs leading-relaxed text-slate-300">
-                    <p>
-                      Right now this room syncs instantly between browser tabs on
-                      this device using <code className="font-mono text-amber-200">BroadcastChannel</code>.
+                    <p className="text-amber-100">
+                      Phone and laptop will <strong>not</strong> sync yet —
+                      this deployment is running in local tab-only mode.
                     </p>
                     <p className="text-slate-400">
-                      To sync across devices (e.g. your laptop & Niharika&apos;s
-                      phone), add these two env vars in Vercel or{" "}
-                      <code className="font-mono text-slate-200">.env.local</code>:
+                      Add these two env vars in <strong>Vercel → Project Settings → Environment Variables</strong> and click <strong>Redeploy</strong>:
                     </p>
                     <pre className="overflow-x-auto rounded-lg border border-white/10 bg-[#0d1217] p-2 font-mono text-[10px] text-emerald-300">
 {`NEXT_PUBLIC_SUPABASE_URL=...

@@ -37,6 +37,7 @@ import {
   saveLocalRoomSnapshot,
   useRoomSync,
 } from "@/hooks/useRoomSync";
+import type { SupabasePublicConfig } from "@/lib/supabase";
 import type {
   AnnotationColor,
   BoardMap,
@@ -54,6 +55,7 @@ import type {
 
 interface RoomWorkspaceProps {
   roomId: string;
+  supabaseConfig?: SupabasePublicConfig | null;
 }
 
 type ActiveDrag =
@@ -103,7 +105,7 @@ function isValidTheme(val: string | null): val is BoardTheme {
   return val === "emerald" || val === "walnut" || val === "slate";
 }
 
-export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
+export function RoomWorkspace({ roomId, supabaseConfig }: RoomWorkspaceProps) {
   const [snapshot, setSnapshot] = useState<RoomSnapshot>(() => createInitialSnapshot());
   const snapshotRef = useRef<RoomSnapshot>(snapshot);
 
@@ -236,6 +238,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
     accent,
     transport,
     status,
+    errorDetail,
     peers,
     remoteCursors,
     publishSnapshot,
@@ -243,6 +246,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
   } = useRoomSync({
     roomId,
     displayName,
+    supabaseConfig,
     snapshotRef,
     onRemoteSnapshot: handleRemoteSnapshot,
   });
@@ -1113,6 +1117,7 @@ export function RoomWorkspace({ roomId }: RoomWorkspaceProps) {
         onChangeName={handleChangeName}
         transport={transport}
         status={status}
+        errorDetail={errorDetail}
         peers={peers}
       />
 
