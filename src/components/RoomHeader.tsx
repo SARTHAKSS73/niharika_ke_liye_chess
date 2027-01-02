@@ -138,7 +138,7 @@ export const RoomHeader = memo(function RoomHeader({
             </div>
             <div className="min-w-0">
               <span className="block truncate font-mono text-sm font-semibold tracking-tight text-[#f2efe9] sm:text-[15px]">
-                niharika_ke_liye_chess
+                abc_ke_liye_chess
               </span>
             </div>
           </Link>

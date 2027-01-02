@@ -13,7 +13,7 @@ export function sanitizeRoomId(raw: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
-  return cleaned || "niharika";
+  return cleaned || "abc";
 }
 
 export function generateClientId(): string {

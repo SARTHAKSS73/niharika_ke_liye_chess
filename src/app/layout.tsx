@@ -15,7 +15,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "niharika_ke_liye_chess",
+  title: "abc_ke_liye_chess",
   description:
     "A warm, real-time collaborative sandbox chessboard built for teaching chess together.",
 };

@@ -1,11 +1,11 @@
-# niharika_ke_liye_chess
+# abc_ke_liye_chess
 
 A warm, minimalist, real-time collaborative sandbox chessboard built for teaching chess together.  
 There are no rigid turn-based walls by default — both users share full control of the board to set up positions, drag spare pieces, draw colored arrows, highlight squares, and optionally toggle on legal rules via `chess.js`.
 
 ## Features
 
-- **Real-Time Multiplayer Sandbox**: Share any room URL (e.g. `/room/niharika`) so both users see moves, spare pieces, arrows, highlights, board resets, and undo/redo immediately.
+- **Real-Time Multiplayer Sandbox**: Share any room URL (e.g. `/room/abc`) so both users see moves, spare pieces, arrows, highlights, board resets, and undo/redo immediately.
   - Uses **Supabase Realtime Broadcast & Presence** for cross-device sync (**zero SQL tables or migrations required**).
   - Automatically falls back to **`BroadcastChannel` + `localStorage`** when Supabase env vars aren't set yet, so multi-tab local testing works instantly out of the box.
 - **Free-Style Board Setup**:
@@ -34,7 +34,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:3000` (or jump straight to `http://localhost:3000/room/niharika`).
+Open `http://localhost:3000` (or jump straight to `http://localhost:3000/room/abc`).
 
 ## Enabling Cross-Device Real-Time Sync (Supabase + Vercel)
 

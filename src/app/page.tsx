@@ -20,7 +20,7 @@ const PREVIEW_BOARD: (PieceCode | null)[][] = [
 
 export default function HomePage() {
   const router = useRouter();
-  const [roomInput, setRoomInput] = useState("niharika");
+  const [roomInput, setRoomInput] = useState("abc");
   const [nameInput, setNameInput] = useState("");
 
   const handleJoin = (e: React.FormEvent) => {
@@ -48,7 +48,7 @@ export default function HomePage() {
             </svg>
           </div>
           <span className="font-mono text-sm font-semibold tracking-tight text-[#f2efe9] sm:text-base">
-            niharika_ke_liye_chess
+            abc_ke_liye_chess
           </span>
         </div>
 
@@ -91,7 +91,7 @@ export default function HomePage() {
                   type="text"
                   value={roomInput}
                   onChange={(e) => setRoomInput(e.target.value)}
-                  placeholder="niharika"
+                  placeholder="abc"
                   className="w-full rounded-xl border border-white/10 bg-[#0d1217] px-3 py-2.5 font-mono text-sm text-[#e8cfa0] placeholder:text-slate-600 focus:border-emerald-400/50 focus:outline-none"
                 />
               </div>
@@ -108,7 +108,7 @@ export default function HomePage() {
                   type="text"
                   value={nameInput}
                   onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="e.g. Sarthak / Niharika"
+                  placeholder="e.g. Player 1 / Player 2"
                   maxLength={24}
                   className="w-full rounded-xl border border-white/10 bg-[#0d1217] px-3 py-2.5 text-sm text-[#f2efe9] placeholder:text-slate-600 focus:border-emerald-400/50 focus:outline-none"
                 />
@@ -133,12 +133,12 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => {
-                  setRoomInput("niharika");
-                  router.push("/room/niharika");
+                  setRoomInput("abc");
+                  router.push("/room/abc");
                 }}
                 className="font-medium text-emerald-300 hover:text-emerald-200"
               >
-                Open /room/niharika
+                Open /room/abc
               </button>
             </div>
           </form>
@@ -241,7 +241,7 @@ export default function HomePage() {
       </section>
 
       <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-5 text-xs text-slate-500">
-        <span className="font-mono">niharika_ke_liye_chess</span>
+        <span className="font-mono">abc_ke_liye_chess</span>
         <span>Built for relaxed chess lessons, tactics &amp; shared puzzles.</span>
       </footer>
     </main>

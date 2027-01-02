@@ -15,7 +15,7 @@ export async function generateMetadata({
   const { roomId } = await params;
   const cleanId = sanitizeRoomId(decodeURIComponent(roomId));
   return {
-    title: `${cleanId} · niharika_ke_liye_chess`,
+    title: `${cleanId} · abc_ke_liye_chess`,
     description: `Join shared chess sandbox room "${cleanId}" to arrange pieces, draw arrows, and learn chess together in real time.`,
   };
 }
